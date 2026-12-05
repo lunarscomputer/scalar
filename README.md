@@ -114,6 +114,8 @@ splitting combines the series efficiently, and BigInt dispatch chooses
 schoolbook, Karatsuba, Toom-3, or (when enabled and benchmarked) NTT
 multiplication according to operand size. It accepts `--parallel`/`--thread`
 for the Chudnovsky split and does not run the slower sequential AGM verifier.
+Without `--parallel`, all multiplication work is single-threaded; with it,
+splitting and eligible large products may use multiple workers.
 Use `--algorithm agm` explicitly when you want the independent AGM comparison.
 
 Performance experiments currently examine:

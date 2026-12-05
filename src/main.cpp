@@ -35,7 +35,9 @@ void usage(std::ostream& out) {
         << "                           \"./scalar-checkpoint.ckpt\")\n"
         << "  --checkpoint-interval N  Save a checkpoint every N chunks/iterations\n"
         << "                           (default: 8; 0 = only on interruption)\n"
-        << "  --thread N               Request N worker threads for parallel mode\n";
+        << "  --thread N               Request N worker threads for parallel mode\n"
+        << "  --parallel               Parallelize splitting and allow parallel products;\n"
+        << "                            without it computation runs single-threaded\n";
 }
 
 bool parse_size(std::string_view text, std::size_t& value) {

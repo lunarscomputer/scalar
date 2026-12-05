@@ -368,6 +368,19 @@ int main() {
               1000, true, 2, master_parallel_ckpt.string(), 8, resumed) == master_result,
           "parallel master result matches serial master");
 
+    for (const std::size_t digits : {100U, 1000U, 5000U}) {
+        const std::string serial = compute_pi(digits);
+        for (const unsigned depth : {1U, 2U, 3U}) {
+            const auto parallel_ckpt = dir /
+                ("parallel-" + std::to_string(digits) + "-" +
+                 std::to_string(depth) + ".ckpt");
+            resumed = false;
+            check(scalar::compute_pi_checkpointed(
+                      digits, true, depth, parallel_ckpt.string(), 0, resumed) == serial,
+                  "parallel depth result matches serial result");
+        }
+    }
+
     fs::remove_all(dir);
     std::cout << "Checkpoint and resume tests passed.\n";
     return 0;

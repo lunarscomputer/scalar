@@ -406,12 +406,16 @@ void run_chunked_binary_split(
 } // anonymous namespace
 
 std::string compute_pi(std::size_t fractional_digits, bool parallel) {
-    scalar_detail::ParallelMultiplyGuard no_nested_multiply(!parallel);
     constexpr std::size_t first_guard = 12;
     if (fractional_digits > std::numeric_limits<std::size_t>::max()-192)
         throw std::length_error("requested pi precision is too large");
     const std::size_t terms = (fractional_digits + 192) / 14 + 2;
-    const Split split = binary_split(0, terms, parallel ? 2U : 0U);
+    Split split;
+    {
+        scalar_detail::ParallelMultiplyGuard split_multiply_guard(parallel);
+        split = binary_split(0, terms, parallel ? 2U : 0U);
+    }
+    scalar_detail::ParallelMultiplyGuard final_multiply_guard(parallel);
     BigInt previous = scaled_pi(
         fractional_digits, first_guard, split.q, split.t);
     for (std::size_t guard = first_guard * 2; guard <= 192; guard *= 2) {
@@ -519,19 +523,21 @@ std::string run_mix_algo_pipeline(
     resumed_from_checkpoint = false;
     const MixAlgoPlan plan =
         make_mix_algo_plan(fractional_digits, parallel, parallel_depth);
-    scalar_detail::ParallelMultiplyGuard no_nested_multiply(!parallel);
 
     Split accumulator;
     bool have_accumulator = false;
     bool checkpoint_saved = false;
     std::size_t next_chunk = 0;
     const auto split_start = std::chrono::steady_clock::now();
-    run_chunked_binary_split(
-        plan.terms, plan.chunk_size, plan.parallel_depth, checkpoint_interval,
-        checkpoint_path, fractional_digits, MixAlgoPlan::guard_digits,
-        accumulator, have_accumulator, next_chunk, next_chunk,
-        resumed_from_checkpoint, checkpoint_saved, checkpoint_algorithm
-    );
+    {
+        scalar_detail::ParallelMultiplyGuard split_multiply_guard(parallel);
+        run_chunked_binary_split(
+            plan.terms, plan.chunk_size, plan.parallel_depth, checkpoint_interval,
+            checkpoint_path, fractional_digits, MixAlgoPlan::guard_digits,
+            accumulator, have_accumulator, next_chunk, next_chunk,
+            resumed_from_checkpoint, checkpoint_saved, checkpoint_algorithm
+        );
+    }
     const auto split_done = std::chrono::steady_clock::now();
     if (std::getenv("SCALAR_PROFILE"))
         std::cerr << "PROFILE binary-split="
@@ -543,13 +549,17 @@ std::string run_mix_algo_pipeline(
 
     const auto final_start = std::chrono::steady_clock::now();
     std::string result;
-    const bool certified = certify_pi_from_qt(
-        fractional_digits, plan.terms, accumulator.p, accumulator.q,
-        accumulator.t, result);
-    if (!certified) {
-        result = stabilize_pi_from_qt(
-            fractional_digits, accumulator.q, accumulator.t,
-            checkpoint_path, checkpoint_saved);
+    bool certified = false;
+    {
+        scalar_detail::ParallelMultiplyGuard final_multiply_guard(parallel);
+        certified = certify_pi_from_qt(
+            fractional_digits, plan.terms, accumulator.p, accumulator.q,
+            accumulator.t, result);
+        if (!certified) {
+            result = stabilize_pi_from_qt(
+                fractional_digits, accumulator.q, accumulator.t,
+                checkpoint_path, checkpoint_saved);
+        }
     }
     if (std::getenv("SCALAR_PROFILE"))
         std::cerr << "PROFILE stabilization-and-format="
