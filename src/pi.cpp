@@ -205,14 +205,8 @@ bool certify_pi_from_qt(
 }
 
 BigInt scaled_pi(std::size_t fractional_digits, std::size_t guard,
-                bool parallel) {
-    const std::size_t work = fractional_digits + guard;
-    const std::size_t terms = work / 14 + 2;
-    Split s = binary_split(0, terms, parallel ? 2U : 0U);
-    BigInt scale = BigInt(10).pow(static_cast<std::uint64_t>(work));
-    BigInt sqrt_scaled = (BigInt(10'005) * scale * scale).isqrt();
-    BigInt pi_work = BigInt(426'880) * sqrt_scaled * s.q / s.t;
-    return pi_work / BigInt(10).pow(static_cast<std::uint64_t>(guard));
+                const BigInt& Q, const BigInt& T) {
+    return compute_pi_work_from_qt(fractional_digits, guard, Q, T);
 }
 
 void run_chunked_binary_split(
@@ -416,9 +410,13 @@ std::string compute_pi(std::size_t fractional_digits, bool parallel) {
     constexpr std::size_t first_guard = 12;
     if (fractional_digits > std::numeric_limits<std::size_t>::max()-192)
         throw std::length_error("requested pi precision is too large");
-    BigInt previous = scaled_pi(fractional_digits, first_guard, parallel);
+    const std::size_t terms = (fractional_digits + 192) / 14 + 2;
+    const Split split = binary_split(0, terms, parallel ? 2U : 0U);
+    BigInt previous = scaled_pi(
+        fractional_digits, first_guard, split.q, split.t);
     for (std::size_t guard = first_guard * 2; guard <= 192; guard *= 2) {
-        BigInt candidate = scaled_pi(fractional_digits, guard, parallel);
+        BigInt candidate = scaled_pi(
+            fractional_digits, guard, split.q, split.t);
         if (candidate == previous)
             return fixed_decimal(std::move(candidate), fractional_digits);
         previous = std::move(candidate);
