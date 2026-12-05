@@ -315,8 +315,18 @@ def main() -> int:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=tmp,
         )
-        time.sleep(0.2)
+        deadline = time.monotonic() + 10
+        while not master_checkpoint.is_file() and process.poll() is None:
+            if time.monotonic() >= deadline:
+                process.kill()
+                process.communicate()
+                fail("master run did not write its first checkpoint in time")
+            time.sleep(0.005)
+        if process.poll() is not None:
+            _, stderr = collect(process, "interrupted master run")
+            fail(f"master computation finished before interruption: {stderr}")
         process.send_signal(signal.SIGINT)
         _, stderr = collect(process, "interrupted master run")
         if process.returncode != 3:

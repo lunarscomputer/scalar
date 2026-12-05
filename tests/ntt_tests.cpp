@@ -28,6 +28,18 @@ void check_product(const std::vector<Limb>& a,const std::vector<Limb>& b,const c
     const BigInt want=BigInt::from_limbs(reference(a,b));
     if(got!=want) { std::cerr<<"NTT mismatch: "<<label<<'\n'; std::exit(1); }
 }
+
+std::uint64_t power_mod(std::uint64_t base, std::size_t exponent,
+                        std::uint64_t modulus) {
+    std::uint64_t result = 1;
+    while (exponent != 0) {
+        if (exponent & 1U)
+            result = result * base % modulus;
+        base = base * base % modulus;
+        exponent >>= 1;
+    }
+    return result;
+}
 }
 
 int main() {
@@ -43,5 +55,22 @@ int main() {
     }
     check_product({1,0,0,0,0,0,0,0,1},
                   std::vector<Limb>(128,0xFFFFFFFFU),"sparse by dense");
+
+    constexpr std::size_t large_limbs = 1U << 16;
+    const std::vector<Limb> all_ones(large_limbs, 0xFFFFFFFFU);
+    const BigInt large_product =
+        BigInt::from_limbs(all_ones) * BigInt::from_limbs(all_ones);
+    for (const std::uint64_t prime : {
+             1'000'000'007ULL, 1'000'000'009ULL, 998'244'353ULL,
+             1'004'535'809ULL, 469'762'049ULL, 1'224'736'769ULL}) {
+        const std::uint64_t base = (std::uint64_t{1} << 32) % prime;
+        const std::uint64_t a_mod =
+            (power_mod(base, large_limbs, prime) + prime - 1) % prime;
+        const std::uint64_t expected = a_mod * a_mod % prime;
+        if (large_product.mod_small(static_cast<std::uint32_t>(prime)) != expected) {
+            std::cerr << "NTT mismatch: large all-ones modular check\n";
+            return 1;
+        }
+    }
     std::cout<<"NTT/CRT differential tests passed.\n";
 }
