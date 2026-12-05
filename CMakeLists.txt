@@ -155,6 +155,29 @@ if(SCALAR_BUILD_TESTS)
     target_link_libraries(bigint-stress PRIVATE scalar_core)
     add_test(NAME BigIntStress COMMAND bigint-stress)
 
+    # Dedicated division-path tests with a low threshold so CI and local test
+    # runs exercise reciprocal division without changing production defaults.
+    foreach(target bigint-tests-fastdiv bigint-stress-fastdiv)
+        if(target STREQUAL "bigint-tests-fastdiv")
+            set(source tests/bigint_tests.cpp)
+        else()
+            set(source tests/bigint_stress.cpp)
+        endif()
+        add_executable(${target} ${source} src/bigint.cpp src/ntt.cpp)
+        scalar_apply_common_options(${target})
+        target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_definitions(${target} PRIVATE
+            BIGINT_KARATSUBA_THRESHOLD=${SCALAR_KARATSUBA_THRESHOLD}
+            BIGINT_UNBALANCED_FACTOR=${SCALAR_UNBALANCED_FACTOR}
+            BIGINT_TOOM_THRESHOLD=${SCALAR_TOOM_THRESHOLD}
+            BIGINT_NTT_THRESHOLD=${SCALAR_NTT_THRESHOLD}
+            BIGINT_PARALLEL_MULTIPLY_THRESHOLD=${SCALAR_PARALLEL_MULTIPLY_THRESHOLD}
+            BIGINT_FAST_DIVISION_THRESHOLD=64
+        )
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+        add_test(NAME ${target} COMMAND ${target})
+    endforeach()
+
     add_executable(math-tests tests/math_tests.cpp)
     scalar_apply_common_options(math-tests)
     target_link_libraries(math-tests PRIVATE scalar_core)

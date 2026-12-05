@@ -714,8 +714,10 @@ bool divide_magnitude_reciprocal(
     const BigInt b = BigInt::from_limbs(divisor);
     const std::size_t a_bits = a.bit_length();
     const std::size_t b_bits = b.bit_length();
-    constexpr std::size_t seed_bits = 4096;
-    if (a_bits <= b_bits || b_bits < seed_bits ||
+    constexpr std::size_t seed_bits = FAST_DIVISION_THRESHOLD > 1
+        ? std::min<std::size_t>(4096, (FAST_DIVISION_THRESHOLD - 1) * 32)
+        : 32;
+    if (a_bits < b_bits || b_bits < seed_bits ||
         a_bits > std::numeric_limits<std::size_t>::max() - seed_bits - 2)
         return false;
 
@@ -728,7 +730,9 @@ bool divide_magnitude_reciprocal(
 
     const BigInt top = b >> (b_bits - seed_bits);
 
-    // Seed about 4096 correct bits from the leading limbs; Newton iteration
+    // Seed from the leading limbs; Newton iteration approximately doubles
+    // the number of correct bits on every pass. The seed stays below the
+    // configured fast-division threshold to avoid recursively seeding itself.
     // approximately doubles the number of correct bits on every pass.
     BigInt reciprocal =
         (BigInt(1) << (quotient_bits + seed_bits)) / top;
@@ -814,13 +818,16 @@ divide_magnitude(
     }
 
     if (divisor.size() >= FAST_DIVISION_THRESHOLD &&
-        dividend.size() >= divisor.size() &&
-        dividend.size() - divisor.size() >= divisor.size() / 2) {
+        dividend.size() >= divisor.size()) {
         std::vector<Limb> quotient;
         std::vector<Limb> remainder;
         if (divide_magnitude_reciprocal(
                 dividend, divisor, quotient, remainder))
             return {std::move(quotient), std::move(remainder)};
+        if (std::getenv("SCALAR_PROFILE"))
+            std::cerr << "PROFILE reciprocal-division fallback dividend-limbs="
+                      << dividend.size() << " divisor-limbs="
+                      << divisor.size() << '\n';
     }
 
     // Knuth Algorithm D.

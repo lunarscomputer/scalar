@@ -384,6 +384,24 @@ int main() {
         check_division(a, b, "large division trial " + std::to_string(trial));
     }
 
+    // Force reciprocal-division tests in the threshold-64 test binaries.
+    for (const std::size_t divisor_size : {63U, 64U, 65U}) {
+        const BigInt divisor = BigInt::from_limbs(random_limbs(divisor_size, rng));
+        for (const std::size_t quotient_size : {
+                 1U, 4U, 29U, 64U, 128U, 640U}) {
+            const BigInt quotient =
+                BigInt::from_limbs(random_limbs(quotient_size, rng));
+            const BigInt remainder = BigInt::from_limbs(
+                random_limbs(std::min<std::size_t>(divisor_size, 16), rng));
+            check_division(divisor * quotient + remainder, divisor,
+                           "reciprocal division quotient-size test");
+        }
+        const BigInt ones = BigInt::from_limbs(all_ones(divisor_size));
+        const BigInt power = BigInt(1) << (divisor_size * 32);
+        check_division(power - BigInt(1), ones,
+                       "reciprocal division B^n-1 by all-ones");
+    }
+
     for (const std::size_t size : {1U, 2U, 31U, 32U, 95U, 96U, 97U,
                                    127U, 128U, 255U, 256U, 511U, 512U,
                                    1023U, 1024U, 2048U}) {

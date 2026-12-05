@@ -162,10 +162,37 @@ bool certify_pi_from_qt(
     const BigInt lower_pi_denominator = upper_sum * guard_scale;
     const BigInt upper_pi_denominator = lower_sum * guard_scale;
 
+    // Truncate the divisions to enough leading bits for the requested decimal
+    // precision. Use one shared binary shift so it cancels in each ratio, and
+    // widen each endpoint outward with floor/ceil rounding to retain a rigorous
+    // certificate interval.
+    constexpr std::size_t extra_decimal_digits = 32;
+    if (work > (std::numeric_limits<std::size_t>::max() / 4) -
+                   extra_decimal_digits)
+        throw std::length_error("certificate precision is too large");
+    const std::size_t target_bits =
+        (work + extra_decimal_digits) * 4;
+    const BigInt lower_numerator = lower_pi_numerator * Q;
+    const BigInt upper_numerator = upper_pi_numerator * Q;
+    const std::size_t smallest_bits = std::min({
+        lower_numerator.bit_length(), upper_numerator.bit_length(),
+        lower_pi_denominator.bit_length(), upper_pi_denominator.bit_length()});
+    const std::size_t drop_bits = smallest_bits > target_bits
+        ? smallest_bits - target_bits : 0;
+    const auto floor_shift = [drop_bits](const BigInt& value) {
+        return value >> drop_bits;
+    };
+    const auto ceil_shift = [drop_bits](const BigInt& value) {
+        BigInt truncated = value >> drop_bits;
+        if ((truncated << drop_bits) != value)
+            truncated.add_small(1);
+        return truncated;
+    };
+
     const BigInt lower_digits =
-        (lower_pi_numerator * Q) / lower_pi_denominator;
+        floor_shift(lower_numerator) / ceil_shift(lower_pi_denominator);
     const BigInt upper_digits =
-        (upper_pi_numerator * Q) / upper_pi_denominator;
+        ceil_shift(upper_numerator) / floor_shift(upper_pi_denominator);
     if (lower_digits != upper_digits) {
         if (std::getenv("SCALAR_PROFILE"))
             std::cerr << "PROFILE certificate-ambiguous lower="
