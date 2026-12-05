@@ -296,8 +296,13 @@ int main() {
     const auto interrupted_ckpt = dir / "interrupted.ckpt";
 
     scalar::checkpoint_clear_interruption();
-    std::thread interrupter([] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::thread interrupter([&interrupted_ckpt] {
+        const auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::seconds(10);
+        while (!fs::exists(interrupted_ckpt) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         scalar::checkpoint_request_interruption();
     });
 

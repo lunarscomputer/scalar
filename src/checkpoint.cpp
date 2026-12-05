@@ -8,6 +8,11 @@
 #include <system_error>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #ifdef __has_include
 #if __has_include(<filesystem>)
 #include <filesystem>
@@ -238,6 +243,23 @@ bool write_checkpoint(
         }
     }
 
+#ifndef _WIN32
+    // Persist the temporary file before publishing its name.
+    {
+        const int fd = ::open(tmp_path.c_str(), O_RDONLY);
+        if (fd < 0) {
+            discard_tmp();
+            return false;
+        }
+        const bool synced = ::fsync(fd) == 0;
+        const bool closed = ::close(fd) == 0;
+        if (!synced || !closed) {
+            discard_tmp();
+            return false;
+        }
+    }
+#endif
+
     // Atomically rename over the target.
     try {
 #ifdef __has_include
@@ -260,6 +282,20 @@ bool write_checkpoint(
         return false;
     }
 
+#ifndef _WIN32
+    // Persist the directory entry created by the rename as well.
+    std::string directory = ".";
+    const auto slash = path.find_last_of('/');
+    if (slash != std::string::npos)
+        directory = slash == 0 ? "/" : path.substr(0, slash);
+    const int dir_fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dir_fd < 0)
+        return false;
+    const bool dir_synced = ::fsync(dir_fd) == 0;
+    const bool dir_closed = ::close(dir_fd) == 0;
+    if (!dir_synced || !dir_closed)
+        return false;
+#endif
     return true;
 }
 

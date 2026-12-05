@@ -233,12 +233,14 @@ int main(int argc, char** argv) {
         // If we reach here, computation completed successfully.
         if (resumed_from_checkpoint)
             std::cerr << "Resumed from checkpoint: " << checkpoint_path << '\n';
-        scalar::remove_checkpoint(checkpoint_path);
 
         // Write output atomically: write to a temp file, then rename.
         std::string final_output = output_path;
         if (final_output.empty()) {
             std::cout << result << '\n';
+            if (!std::cout)
+                throw std::runtime_error("failed writing pi result to standard output");
+            scalar::remove_checkpoint(checkpoint_path);
             if (progress) std::cerr << "Done.\n";
             return 0;
         }
@@ -293,6 +295,7 @@ int main(int argc, char** argv) {
             throw;
         }
 
+        scalar::remove_checkpoint(checkpoint_path);
         if (progress) std::cerr << "Done.\n";
         return 0;
     } catch (const std::runtime_error& e) {
