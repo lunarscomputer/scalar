@@ -14,7 +14,7 @@ namespace scalar {
  * Checkpoint format version.  Increment whenever the on-disk layout
  * or the set of saved fields changes.
  */
-constexpr std::uint32_t CHECKPOINT_FORMAT_VERSION = 2;
+constexpr std::uint32_t CHECKPOINT_FORMAT_VERSION = 3;
 
 /**
  * Magic bytes identifying a Scalar checkpoint file.
@@ -33,14 +33,17 @@ enum class CheckpointAlgorithm : std::uint32_t {
 /**
  * Phase of the Master pipeline stored in a Master checkpoint.
  *
- * A Master checkpoint serializes both the Chudnovsky and AGM field sets,
- * and this value records which stage they belong to.  It is only written
- * and read for Master checkpoints; Chudnovsky and AGM checkpoint layouts
- * are unchanged.
+ * Master is the Chudnovsky pipeline under a distinct checkpoint identifier.
  */
 enum class MasterPhase : std::uint64_t {
-    ChudnovskySplit = 0,   // Chudnovsky split phase
-    AgmVerification = 1,   // AGM verification phase
+    ChudnovskySplit = 0,
+};
+
+struct CheckpointSplitPartial {
+    std::uint64_t rank = 0;
+    BigInt P;
+    BigInt Q;
+    BigInt T;
 };
 
 /**
@@ -75,6 +78,7 @@ struct CheckpointPayload {
     BigInt P;                               // Running product of p values
     BigInt Q;                               // Running product of q values
     BigInt T;                               // Running accumulator for t
+    std::vector<CheckpointSplitPartial> chunk_stack;
 
     // AGM fields (valid when algorithm == Agm):
     std::uint64_t iteration = 0;           // Current iteration index

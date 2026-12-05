@@ -20,6 +20,28 @@ namespace {
 
 struct Split { BigInt p, q, t; };
 
+Split merge_splits(const Split& left, const Split& right) {
+    return {left.p * right.p, left.q * right.q,
+            left.t * right.q + left.p * right.t};
+}
+
+Split collapse_split_stack(
+    const std::vector<scalar::CheckpointSplitPartial>& stack
+) {
+    Split result;
+    bool have_result = false;
+    for (const auto& partial : stack) {
+        const Split next{partial.P, partial.Q, partial.T};
+        if (!have_result) {
+            result = next;
+            have_result = true;
+        } else {
+            result = merge_splits(result, next);
+        }
+    }
+    return result;
+}
+
 std::atomic<bool> g_interrupted{false};
 
 Split binary_split(std::size_t a, std::size_t b, unsigned parallel_depth = 0) {
@@ -230,6 +252,7 @@ void run_chunked_binary_split(
     std::size_t chunks_since_checkpoint = 0;
     std::size_t completed_next = next_chunk;
     std::size_t last_saved_next = next_chunk;
+    std::vector<scalar::CheckpointSplitPartial> split_stack;
 
     // Try to load an existing checkpoint if we haven't already loaded one.
     if (!have_accumulator) {
@@ -250,16 +273,16 @@ void run_chunked_binary_split(
                     "checkpoint is incompatible with requested computation: " +
                     load_result.error);
             }
-            accumulator.p = load_result.payload.P;
-            accumulator.q = load_result.payload.Q;
-            accumulator.t = load_result.payload.T;
+            split_stack = load_result.payload.chunk_stack;
             next_chunk = load_result.payload.next_chunk;
             completed_next = next_chunk;
             last_saved_next = next_chunk;
             chunk_size = load_result.payload.chunk_size;
             total_chunks = load_result.payload.total_chunks;
             parallel_depth = static_cast<unsigned>(load_result.payload.parallel_depth);
-            have_accumulator = true;
+            if (next_chunk != 0 && split_stack.empty())
+                throw std::runtime_error("checkpoint is missing its split stack");
+            have_accumulator = !split_stack.empty();
             resumed_from_checkpoint = true;
             checkpoint_saved = true;
         } else {
@@ -276,16 +299,19 @@ void run_chunked_binary_split(
 
         Split chunk = binary_split(a, b, parallel_depth);
 
-        if (!have_accumulator) {
-            accumulator = std::move(chunk);
-            have_accumulator = true;
-        } else {
-            accumulator = {
-                accumulator.p * chunk.p,
-                accumulator.q * chunk.q,
-                accumulator.t * chunk.q + accumulator.p * chunk.t
-            };
+        scalar::CheckpointSplitPartial partial{
+            0, std::move(chunk.p), std::move(chunk.q), std::move(chunk.t)};
+        while (!split_stack.empty() &&
+               split_stack.back().rank == partial.rank) {
+            const auto& left = split_stack.back();
+            const Split merged = merge_splits(
+                Split{left.P, left.Q, left.T},
+                Split{partial.P, partial.Q, partial.T});
+            partial = {partial.rank + 1, merged.p, merged.q, merged.t};
+            split_stack.pop_back();
         }
+        split_stack.push_back(std::move(partial));
+        have_accumulator = true;
 
         completed_next = ci + 1;
         ++chunks_since_checkpoint;
@@ -315,9 +341,7 @@ void run_chunked_binary_split(
             payload.chunk_size = chunk_size;
             payload.total_chunks = total_chunks;
             payload.next_chunk = completed_next;
-            payload.P = accumulator.p;
-            payload.Q = accumulator.q;
-            payload.T = accumulator.t;
+            payload.chunk_stack = split_stack;
 
             if (!scalar::write_checkpoint(checkpoint_path, header, payload)) {
                 throw std::runtime_error("failed to write checkpoint");
@@ -354,9 +378,7 @@ void run_chunked_binary_split(
         payload.chunk_size = chunk_size;
         payload.total_chunks = total_chunks;
         payload.next_chunk = completed_next;
-        payload.P = accumulator.p;
-        payload.Q = accumulator.q;
-        payload.T = accumulator.t;
+        payload.chunk_stack = split_stack;
 
         if (!scalar::write_checkpoint(checkpoint_path, header, payload)) {
             throw std::runtime_error("failed to write checkpoint");
@@ -389,9 +411,7 @@ void run_chunked_binary_split(
         payload.chunk_size = chunk_size;
         payload.total_chunks = total_chunks;
         payload.next_chunk = total_chunks;
-        payload.P = accumulator.p;
-        payload.Q = accumulator.q;
-        payload.T = accumulator.t;
+        payload.chunk_stack = split_stack;
 
         if (!scalar::write_checkpoint(checkpoint_path, header, payload)) {
             throw std::runtime_error("failed to write checkpoint");
@@ -400,6 +420,15 @@ void run_chunked_binary_split(
         last_saved_next = total_chunks;
     }
 
+    if (split_stack.empty()) {
+        if (g_interrupted.load(std::memory_order_relaxed)) {
+            next_chunk_out = completed_next;
+            return;
+        }
+        throw std::runtime_error("binary split produced an empty partial stack");
+    }
+    accumulator = collapse_split_stack(split_stack);
+    have_accumulator = true;
     next_chunk_out = total_chunks;
 }
 

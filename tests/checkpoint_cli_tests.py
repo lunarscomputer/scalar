@@ -258,7 +258,7 @@ def main() -> int:
             fail("plain run did not clean up its checkpoint on success")
 
         # -----------------------------------------------------------------
-        # 7. Master mode mixes Chudnovsky and AGM and accepts parallel mode.
+        # 7. Master mode runs the Chudnovsky pipeline with parallel support.
         master_out = root / "master.txt"
         result = run(
             [

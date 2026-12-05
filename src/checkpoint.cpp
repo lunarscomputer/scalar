@@ -100,6 +100,19 @@ void write_bigint(std::vector<std::uint8_t>& buf, const BigInt& value) {
     write_u8(buf, value.is_negative() ? 1 : 0);
 }
 
+void write_split_stack(
+    std::vector<std::uint8_t>& buf,
+    const std::vector<CheckpointSplitPartial>& stack
+) {
+    write_u64le(buf, static_cast<std::uint64_t>(stack.size()));
+    for (const auto& partial : stack) {
+        write_u64le(buf, partial.rank);
+        write_bigint(buf, partial.P);
+        write_bigint(buf, partial.Q);
+        write_bigint(buf, partial.T);
+    }
+}
+
 BigInt read_bigint(const std::uint8_t*& p, const std::uint8_t* end) {
     if (static_cast<std::size_t>(end - p) < 8)
         throw std::runtime_error("checkpoint: truncated BigInt limb count");
@@ -119,6 +132,30 @@ BigInt read_bigint(const std::uint8_t*& p, const std::uint8_t* end) {
     if (negative && !result.is_zero())
         result.negate();
     return result;
+}
+
+std::vector<CheckpointSplitPartial> read_split_stack(
+    const std::uint8_t*& p,
+    const std::uint8_t* end
+) {
+    if (static_cast<std::size_t>(end - p) < 8)
+        throw std::runtime_error("checkpoint: truncated split-stack count");
+    const std::uint64_t count = read_u64le(p);
+    if (count > static_cast<std::size_t>(end - p) / 35)
+        throw std::runtime_error("checkpoint: implausible split-stack count");
+    std::vector<CheckpointSplitPartial> stack;
+    stack.reserve(static_cast<std::size_t>(count));
+    for (std::uint64_t i = 0; i < count; ++i) {
+        if (static_cast<std::size_t>(end - p) < 8)
+            throw std::runtime_error("checkpoint: truncated split-stack rank");
+        CheckpointSplitPartial partial;
+        partial.rank = read_u64le(p);
+        partial.P = read_bigint(p, end);
+        partial.Q = read_bigint(p, end);
+        partial.T = read_bigint(p, end);
+        stack.push_back(std::move(partial));
+    }
+    return stack;
 }
 
 } // anonymous namespace
@@ -168,6 +205,7 @@ bool write_checkpoint(
         write_bigint(buf, payload.P);
         write_bigint(buf, payload.Q);
         write_bigint(buf, payload.T);
+        write_split_stack(buf, payload.chunk_stack);
     } else if (algorithm == static_cast<std::uint32_t>(CheckpointAlgorithm::Agm)) {
         write_u64le(buf, payload.iteration);
         write_bigint(buf, payload.a_raw);
@@ -183,12 +221,7 @@ bool write_checkpoint(
         write_bigint(buf, payload.P);
         write_bigint(buf, payload.Q);
         write_bigint(buf, payload.T);
-        // AGM field set.
-        write_u64le(buf, payload.iteration);
-        write_bigint(buf, payload.a_raw);
-        write_bigint(buf, payload.b_raw);
-        write_bigint(buf, payload.t_raw);
-        write_bigint(buf, payload.weight_raw);
+        write_split_stack(buf, payload.chunk_stack);
     } else {
         return false; // Unknown algorithm
     }
@@ -389,6 +422,7 @@ CheckpointLoadResult load_checkpoint(
             payload.P = read_bigint(p, end);
             payload.Q = read_bigint(p, end);
             payload.T = read_bigint(p, end);
+            payload.chunk_stack = read_split_stack(p, end);
         } else if (algorithm == static_cast<std::uint32_t>(CheckpointAlgorithm::Agm)) {
             payload.iteration = read_u64le(p);
             payload.a_raw = read_bigint(p, end);
@@ -404,12 +438,7 @@ CheckpointLoadResult load_checkpoint(
             payload.P = read_bigint(p, end);
             payload.Q = read_bigint(p, end);
             payload.T = read_bigint(p, end);
-            // AGM field set.
-            payload.iteration = read_u64le(p);
-            payload.a_raw = read_bigint(p, end);
-            payload.b_raw = read_bigint(p, end);
-            payload.t_raw = read_bigint(p, end);
-            payload.weight_raw = read_bigint(p, end);
+            payload.chunk_stack = read_split_stack(p, end);
         } else {
             result.error = "checkpoint: unknown algorithm identifier";
             return result;

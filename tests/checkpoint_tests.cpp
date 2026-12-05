@@ -84,6 +84,10 @@ int main() {
     payload.P = BigInt(17);
     payload.Q = BigInt(111);
     payload.T = BigInt(-23);
+    payload.chunk_stack = {
+        {1, BigInt(2), BigInt(3), BigInt(4)},
+        {0, BigInt(5), BigInt(6), BigInt(7)},
+    };
 
     check(scalar::write_checkpoint(ckpt.string(),
                                    chudnovsky_header(1000, 12, 2),
@@ -103,9 +107,21 @@ int main() {
     check(loaded.payload.P == BigInt(17), "P restored");
     check(loaded.payload.Q == BigInt(111), "Q restored");
     check(loaded.payload.T == BigInt(-23), "T restored");
+    check(loaded.payload.chunk_stack.size() == 2, "split stack size restored");
+    check(loaded.payload.chunk_stack[0].rank == 1, "split stack rank restored");
+    check(loaded.payload.chunk_stack[0].P == BigInt(2), "split stack P restored");
+    check(loaded.payload.chunk_stack[1].T == BigInt(7), "split stack T restored");
+
+    const auto old_version = dir / "old-version.ckpt";
+    auto version_bytes = read_bytes(ckpt);
+    version_bytes[8] = static_cast<char>(scalar::CHECKPOINT_FORMAT_VERSION - 1);
+    write_bytes(old_version, version_bytes);
+    const auto rejected_version = scalar::load_checkpoint(old_version.string());
+    check(rejected_version.found && !rejected_version.valid,
+          "checkpoint version mismatch rejected");
 
     // ---------------------------------------------------------------------
-    // Master checkpoints serialize the phase plus both algorithm payloads.
+    // Master checkpoints serialize the Chudnovsky phase and split stack.
     // ---------------------------------------------------------------------
     const auto master_ckpt = dir / "master.ckpt";
     scalar::CheckpointPayload master_payload;
@@ -119,12 +135,6 @@ int main() {
     master_payload.P = BigInt(17);
     master_payload.Q = BigInt(111);
     master_payload.T = BigInt(-23);
-    master_payload.iteration = 5;
-    master_payload.a_raw = BigInt(31);
-    master_payload.b_raw = BigInt(41);
-    master_payload.t_raw = BigInt(-53);
-    master_payload.weight_raw = BigInt(67);
-
     check(scalar::write_checkpoint(master_ckpt.string(),
                                    master_header(1000, 12, 2),
                                    master_payload),
@@ -146,13 +156,6 @@ int main() {
     check(master_loaded.payload.P == BigInt(17), "master P restored");
     check(master_loaded.payload.Q == BigInt(111), "master Q restored");
     check(master_loaded.payload.T == BigInt(-23), "master T restored");
-    check(master_loaded.payload.iteration == 5, "master iteration restored");
-    check(master_loaded.payload.a_raw == BigInt(31), "master a_raw restored");
-    check(master_loaded.payload.b_raw == BigInt(41), "master b_raw restored");
-    check(master_loaded.payload.t_raw == BigInt(-53), "master t_raw restored");
-    check(master_loaded.payload.weight_raw == BigInt(67),
-          "master weight_raw restored");
-
     auto master_as_chudnovsky = scalar::load_checkpoint(
         master_ckpt.string(),
         static_cast<std::int64_t>(scalar::CheckpointAlgorithm::Chudnovsky));
