@@ -481,6 +481,25 @@ int main() {
                     "isqrt random");
     }
 
+    // Exercise both sides of the reciprocal path's 4096-bit threshold.
+    for (std::size_t root_bits : {2047U, 2048U, 2049U}) {
+        const BigInt root = BigInt(1) << (root_bits - 1);
+        const BigInt square = root * root;
+        expect_equal(square.isqrt(), root, "isqrt threshold perfect square");
+        check_isqrt(square - BigInt(1), "isqrt threshold square-1");
+        check_isqrt(square + BigInt(1), "isqrt threshold square+1");
+    }
+
+    // The large-seed branch starts above 65537 input bits. Include a square,
+    // neighbouring values, and a dense all-ones input on either side.
+    const BigInt large_root = BigInt(1) << 32768;
+    const BigInt large_square = large_root * large_root;
+    expect_equal(large_square.isqrt(), large_root,
+                 "isqrt recursive seed perfect square");
+    check_isqrt(large_square - BigInt(1), "isqrt recursive seed square-1");
+    check_isqrt(large_square + BigInt(1), "isqrt recursive seed square+1");
+    check_isqrt(BigInt::from_limbs(all_ones(2049)), "isqrt all-ones large");
+
     // ------------------------------------------------------------------
     // Decimal round trips and comparison
     // ------------------------------------------------------------------

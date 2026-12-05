@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <future>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1720,6 +1721,60 @@ BigInt BigInt::isqrt() const {
     } else {
         // Retain the simple exact seed for small values.
         estimate = BigInt(1) << ((bits + 1) / 2);
+    }
+
+    if (bits >= 4096 && bits <= (std::numeric_limits<std::size_t>::max() - 4) / 2) {
+        const BigInt initial_estimate = estimate;
+        const std::size_t precision = bits + 2;
+        const BigInt scale = BigInt(1) << precision;
+        const BigInt scale_squared = scale * scale;
+        BigInt reciprocal = scale / estimate;
+        bool iteration_failed = false;
+
+        // Integer reciprocal-square-root Newton iteration.  Its relative error
+        // approximately squares each pass; the existing estimate supplies the
+        // initial precision, avoiding a sequence of full-width divisions.
+        for (unsigned iteration = 0; iteration < 64; ++iteration) {
+            const BigInt error = BigInt(3) * scale_squared -
+                                 *this * reciprocal * reciprocal;
+            if (error.is_negative()) {
+                iteration_failed = true;
+                break;
+            }
+            BigInt next = (reciprocal * error) >> (2 * precision + 1);
+            if (next == reciprocal)
+                break;
+            if (next < reciprocal) {
+                iteration_failed = true;
+                break;
+            }
+            reciprocal = std::move(next);
+            if (iteration == 63)
+                iteration_failed = true;
+        }
+
+        BigInt root = (*this * reciprocal) >> precision;
+        for (unsigned correction = 0; !iteration_failed && correction < 8;
+             ++correction) {
+            const BigInt square = root * root;
+            if (square > *this) {
+                root -= BigInt(1);
+                continue;
+            }
+            const BigInt next = root + BigInt(1);
+            if (next * next <= *this) {
+                root = next;
+                continue;
+            }
+            return root;
+        }
+
+        if (std::getenv("SCALAR_PROFILE"))
+            std::cerr << "PROFILE isqrt reciprocal correction exceeded; using division fallback\n";
+
+        // Preserve the exact original algorithm as a safety net if an
+        // approximation or correction ever leaves its expected neighborhood.
+        estimate = initial_estimate;
     }
 
     while (true) {

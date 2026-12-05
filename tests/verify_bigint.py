@@ -200,6 +200,12 @@ def build_cases(seed: int, quick: bool) -> list[Case]:
         root = dense(rng, max(1, limbs // 2))
         sqrt_inputs.append(root * root)
         sqrt_inputs.append(root * root - 1 if root > 0 else 0)
+
+    # Reciprocal-path threshold boundaries and the recursive 65537-bit seed.
+    for root in [1 << 2046, 1 << 2047, 1 << 2048, 1 << 32768]:
+        square = root * root
+        sqrt_inputs.extend([square - 1, square, square + 1])
+    sqrt_inputs.append(all_ones(2049))
     for value in sqrt_inputs:
         add_case(cases, f"isqrt {value}", "isqrt", (value,),
                  math.isqrt(value))
