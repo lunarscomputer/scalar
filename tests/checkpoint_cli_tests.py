@@ -360,6 +360,9 @@ def main() -> int:
             fail(f"verify-pi regression failed: {result.stderr}")
         if sentinel_checkpoint.read_bytes() != b"preserve-me":
             fail("verify-pi modified the default checkpoint path")
+        rounded = run(["verify-pi", str(fresh), "--digits", "3", "--round"])
+        if rounded.returncode != 0:
+            fail(f"verify-pi --round failed when rounding up: {rounded.stderr}")
 
         print("Checkpoint CLI tests passed.")
         return 0

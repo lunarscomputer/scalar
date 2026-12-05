@@ -80,13 +80,43 @@ std::string fixed_decimal(BigInt scaled, std::size_t digits) {
     return s.substr(0,split) + "." + s.substr(split);
 }
 
-std::string round_extra_digit(std::string value,std::size_t digits) {
-    std::string packed;
-    for(char c:value) if(c>='0'&&c<='9') packed.push_back(c);
-    BigInt scaled(packed);
-    auto [rounded,guard]=BigInt::divmod(scaled,BigInt(10));
-    if(guard>=BigInt(5)) rounded.add_small(1);
-    return fixed_decimal(std::move(rounded),digits);
+std::string round_extra_digit(std::string value, std::size_t digits) {
+    const std::size_t decimal = value.find('.');
+    if (decimal == std::string::npos || decimal + 1 + digits >= value.size())
+        throw std::invalid_argument("pi rounding requires one extra fractional digit");
+
+    const std::size_t guard_position = decimal + 1 + digits;
+    const bool round_up = value[guard_position] >= '5';
+    value.erase(guard_position);
+
+    if (round_up) {
+        bool carry = true;
+        for (std::size_t i = guard_position; i-- > 0 && carry;) {
+            if (value[i] == '.')
+                continue;
+            if (value[i] == '-')
+                break;
+            if (value[i] == '9') {
+                value[i] = '0';
+            } else {
+                ++value[i];
+                carry = false;
+            }
+        }
+        if (carry) {
+            const std::size_t sign = !value.empty() && value.front() == '-' ? 1 : 0;
+            value.insert(sign, 1, '1');
+        }
+    }
+
+    const std::size_t updated_decimal = value.find('.');
+    if (digits == 0) {
+        if (updated_decimal != std::string::npos)
+            value.erase(updated_decimal);
+    } else if (updated_decimal != std::string::npos) {
+        value.resize(updated_decimal + 1 + digits);
+    }
+    return value;
 }
 
 BigInt compute_pi_work_from_qt(

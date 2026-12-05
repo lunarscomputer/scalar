@@ -23,6 +23,30 @@ constexpr std::uint64_t LIMB_MASK = 0xFFFFFFFFULL;
 constexpr std::uint64_t LIMB_BASE = 1ULL << 32;
 constexpr std::uint32_t DECIMAL_BASE = 1'000'000'000U;
 constexpr std::size_t DECIMAL_CHUNK_DIGITS = 9;
+constexpr std::size_t DECIMAL_DNC_THRESHOLD_CHUNKS = 64;
+
+std::vector<BigInt> make_decimal_powers(std::size_t max_chunks) {
+    std::vector<BigInt> powers;
+    powers.emplace_back(DECIMAL_BASE);
+    for (std::size_t span = 1; span <= max_chunks / 2; span *= 2)
+        powers.push_back(powers.back() * powers.back());
+    return powers;
+}
+
+BigInt decimal_power_for_chunks(
+    std::size_t chunks,
+    const std::vector<BigInt>& powers
+) {
+    BigInt result(1);
+    std::size_t bit = 0;
+    while (chunks != 0) {
+        if (chunks & 1U)
+            result *= powers[bit];
+        chunks >>= 1;
+        ++bit;
+    }
+    return result;
+}
 
 #ifndef BIGINT_KARATSUBA_THRESHOLD
 #define BIGINT_KARATSUBA_THRESHOLD 96
@@ -1065,27 +1089,40 @@ BigInt::BigInt(std::string_view decimal) {
 
     const std::size_t digits = decimal.size() - position;
     std::size_t first_count = digits % DECIMAL_CHUNK_DIGITS;
-
     if (first_count == 0)
         first_count = DECIMAL_CHUNK_DIGITS;
 
-    const std::uint32_t first = parse_chunk(position, first_count);
-
-    if (first != 0)
-        limbs_.push_back(first);
-
+    std::vector<std::uint32_t> chunks;
+    chunks.reserve((digits + DECIMAL_CHUNK_DIGITS - 1) /
+                   DECIMAL_CHUNK_DIGITS);
+    chunks.push_back(parse_chunk(position, first_count));
     position += first_count;
-
     while (position < decimal.size()) {
-        const std::size_t count = std::min<std::size_t>(
-            DECIMAL_CHUNK_DIGITS,
-            decimal.size() - position
-        );
+        chunks.push_back(parse_chunk(position, DECIMAL_CHUNK_DIGITS));
+        position += DECIMAL_CHUNK_DIGITS;
+    }
 
-        multiply_small(DECIMAL_BASE);
-        add_small(parse_chunk(position, count));
-
-        position += count;
+    if (chunks.size() <= DECIMAL_DNC_THRESHOLD_CHUNKS) {
+        if (chunks.front() != 0)
+            limbs_.push_back(chunks.front());
+        for (std::size_t i = 1; i < chunks.size(); ++i) {
+            multiply_small(DECIMAL_BASE);
+            add_small(chunks[i]);
+        }
+    } else {
+        const auto powers = make_decimal_powers(chunks.size());
+        const auto parse_range = [&](auto&& self, std::size_t first,
+                                     std::size_t count) -> BigInt {
+            if (count == 1)
+                return BigInt(chunks[first]);
+            const std::size_t right_count = std::bit_floor(count - 1);
+            const std::size_t left_count = count - right_count;
+            BigInt left = self(self, first, left_count);
+            BigInt right = self(self, first + left_count, right_count);
+            const std::size_t power_index = std::countr_zero(right_count);
+            return left * powers[power_index] + right;
+        };
+        limbs_ = parse_range(parse_range, 0, chunks.size()).limbs_;
     }
 
     normalize();
@@ -1906,27 +1943,58 @@ std::string BigInt::to_string() const {
     if (is_zero())
         return "0";
 
-    std::vector<Limb> work = limbs_;
-    std::vector<std::uint32_t> chunks;
+    const auto format_small = [](const BigInt& value) {
+        std::vector<Limb> work = value.limbs_;
+        std::vector<std::uint32_t> chunks;
+        while (!work.empty())
+            chunks.push_back(divide_small_vector(work, DECIMAL_BASE));
+        std::string result = std::to_string(chunks.back());
+        for (std::size_t i = chunks.size() - 1; i-- > 0;) {
+            const std::string chunk = std::to_string(chunks[i]);
+            result.append(DECIMAL_CHUNK_DIGITS - chunk.size(), '0');
+            result += chunk;
+        }
+        return result;
+    };
 
-    while (!work.empty())
-        chunks.push_back(divide_small_vector(work, DECIMAL_BASE));
+    BigInt magnitude = abs();
+    std::string digits;
+    if (magnitude.limb_count() < FAST_DIVISION_THRESHOLD * 2) {
+        digits = format_small(magnitude);
+    } else {
+        const long double estimated = std::ceil(
+            static_cast<long double>(magnitude.bit_length()) *
+            std::log10(2.0L) / DECIMAL_CHUNK_DIGITS);
+        std::size_t chunk_count = std::max<std::size_t>(
+            1, static_cast<std::size_t>(estimated));
+        const auto powers = make_decimal_powers(chunk_count + 1);
+        while (chunk_count > 1 &&
+               magnitude < decimal_power_for_chunks(chunk_count - 1, powers))
+            --chunk_count;
+        while (magnitude >= decimal_power_for_chunks(chunk_count, powers))
+            ++chunk_count;
 
-    std::string result;
-    result.reserve(chunks.size() * DECIMAL_CHUNK_DIGITS + 1);
-
-    if (negative_)
-        result.push_back('-');
-
-    result += std::to_string(chunks.back());
-
-    for (std::size_t i = chunks.size() - 1; i-- > 0;) {
-        const std::string chunk = std::to_string(chunks[i]);
-        result.append(DECIMAL_CHUNK_DIGITS - chunk.size(), '0');
-        result += chunk;
+        const auto format_range = [&](auto&& self, const BigInt& value,
+                                      std::size_t count) -> std::string {
+            if (count <= DECIMAL_DNC_THRESHOLD_CHUNKS)
+                return format_small(value);
+            const std::size_t right_count = std::bit_floor(count - 1);
+            const std::size_t left_count = count - right_count;
+            const BigInt& divisor = powers[std::countr_zero(right_count)];
+            auto [left, right] = BigInt::divmod(value, divisor);
+            std::string left_text = self(self, left, left_count);
+            std::string right_text = self(self, right, right_count);
+            const std::size_t right_width = right_count * DECIMAL_CHUNK_DIGITS;
+            if (right_text.size() < right_width)
+                right_text.insert(0, right_width - right_text.size(), '0');
+            return left_text + right_text;
+        };
+        digits = format_range(format_range, magnitude, chunk_count);
     }
 
-    return result;
+    if (negative_)
+        digits.insert(digits.begin(), '-');
+    return digits;
 }
 
 #ifdef BIGINT_ENABLE_MUL_STATS

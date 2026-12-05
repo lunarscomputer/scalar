@@ -258,6 +258,11 @@ def build_cases(seed: int, quick: bool) -> list[Case]:
         str(dense(rng, 512)), str(-dense(rng, 512)),
         "9" * 2000, "-" + "9" * 2000,
     ]
+    # Cross the decimal divide-and-conquer formatting threshold (> 1.2M digits
+    # with the default 65536-limb reciprocal-division cutoff).
+    long_roundtrip = "9" * 1_300_000
+    add_case(cases, f"roundtrip {long_roundtrip}", "roundtrip", (),
+             long_roundtrip)
     for text in roundtrip_inputs:
         add_case(cases, f"roundtrip {text}", "roundtrip", (),
                  str(int(text)))

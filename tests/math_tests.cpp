@@ -53,6 +53,10 @@ int main() {
     check(compute_pi(0) == "3", "pi zero digits");
     check(compute_pi(10) == "3.1415926535", "pi ten digits");
     check(compute_pi_rounded(10) == "3.1415926536", "pi rounded to ten digits");
+    check(scalar::round_pi_string("9.99", 1) == "10.0",
+          "string rounding carries through all nines");
+    check(scalar::round_pi_string("3.6", 0) == "4",
+          "string rounding to zero fractional digits");
     check(compute_pi(50) == "3.14159265358979323846264338327950288419716939937510",
           "pi fifty digits");
     check(compute_pi_agm(50) == compute_pi(50),

@@ -160,7 +160,9 @@ int main(int argc, char** argv) {
             } else {
                 result = compute_pi(digits, parallel);
             }
-            const std::string expected = normalize(read_reference(reference_path));
+            std::string expected = normalize(read_reference(reference_path));
+            if (round_nearest)
+                expected = scalar::round_pi_string(std::move(expected), digits);
             const std::string actual = normalize(result);
             if (expected.size() < actual.size() ||
                 expected.compare(0, actual.size(), actual) != 0) {
