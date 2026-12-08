@@ -1,5 +1,6 @@
 #include "checkpoint.hpp"
 
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -13,12 +14,8 @@
 #include <unistd.h>
 #endif
 
-#ifdef __has_include
-#if __has_include(<filesystem>)
 #include <filesystem>
 namespace fs = std::filesystem;
-#endif
-#endif
 
 namespace scalar {
 
@@ -70,22 +67,24 @@ std::uint64_t read_u64le(const std::uint8_t*& p) {
 // CRC32 (ISO 3309, same as zlib)
 // ---------------------------------------------------------------------------
 
-std::uint32_t crc32_compute(const std::uint8_t* data, std::size_t len) {
-    static std::uint32_t table[256];
-    static bool initialized = false;
-    if (!initialized) {
-        for (std::uint32_t i = 0; i < 256; ++i) {
-            std::uint32_t c = i;
-            for (int k = 0; k < 8; ++k)
-                c = (c & 1) ? (0xEDB88320 ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        initialized = true;
+constexpr std::array<std::uint32_t, 256> make_crc32_table() {
+    std::array<std::uint32_t, 256> table{};
+    for (std::uint32_t i = 0; i < table.size(); ++i) {
+        std::uint32_t c = i;
+        for (int k = 0; k < 8; ++k)
+            c = (c & 1) ? (0xEDB88320U ^ (c >> 1)) : (c >> 1);
+        table[i] = c;
     }
-    std::uint32_t crc = 0xFFFFFFFFUL;
+    return table;
+}
+
+constexpr auto CRC32_TABLE = make_crc32_table();
+
+std::uint32_t crc32_compute(const std::uint8_t* data, std::size_t len) {
+    std::uint32_t crc = 0xFFFFFFFFU;
     for (std::size_t i = 0; i < len; ++i)
-        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFFUL;
+        crc = CRC32_TABLE[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFU;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,8 +231,6 @@ bool write_checkpoint(
 
     // Determine temporary path in the same directory as the target.
     std::string tmp_path;
-#ifdef __has_include
-#if __has_include(<filesystem>)
     try {
         fs::path p(path);
         fs::path dir = p.parent_path();
@@ -242,25 +239,10 @@ bool write_checkpoint(
     } catch (...) {
         tmp_path = path + ".tmp";
     }
-#else
-    tmp_path = path + ".tmp";
-#endif
-#else
-    tmp_path = path + ".tmp";
-#endif
 
     auto discard_tmp = [&tmp_path]() {
         std::error_code ec;
-#ifdef __has_include
-#if __has_include(<filesystem>)
         fs::remove(tmp_path, ec);
-#else
-        std::remove(tmp_path.c_str());
-#endif
-#else
-        std::remove(tmp_path.c_str());
-#endif
-        (void)ec;
     };
 
     // Write to temporary file.
@@ -295,21 +277,7 @@ bool write_checkpoint(
 
     // Atomically rename over the target.
     try {
-#ifdef __has_include
-#if __has_include(<filesystem>)
         fs::rename(tmp_path, path);
-#else
-        if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
-            discard_tmp();
-            return false;
-        }
-#endif
-#else
-        if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
-            discard_tmp();
-            return false;
-        }
-#endif
     } catch (...) {
         discard_tmp();
         return false;

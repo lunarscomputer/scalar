@@ -50,7 +50,7 @@ void ntt(std::vector<Word>& a, bool inverse, Word mod) {
     }
 }
 
-std::vector<Word> to_digits(const std::vector<BigInt::Limb>& limbs) {
+std::vector<Word> to_digits(std::span<const BigInt::Limb> limbs) {
     std::vector<Word> digits;
     digits.reserve((limbs.size()*32 + DIGIT_BITS-1)/DIGIT_BITS);
     Wide acc=0; unsigned bits=0;
@@ -81,8 +81,8 @@ std::vector<Word> convolution(const std::vector<Word>& a,
 }
 }
 
-std::vector<BigInt::Limb> multiply_ntt(const std::vector<BigInt::Limb>& a,
-                                      const std::vector<BigInt::Limb>& b) {
+std::vector<BigInt::Limb> multiply_ntt(std::span<const BigInt::Limb> a,
+                                      std::span<const BigInt::Limb> b) {
     if(a.empty()||b.empty()) return {};
     const auto ad=to_digits(a), bd=to_digits(b);
     if(ad.empty()||bd.empty()) return {};

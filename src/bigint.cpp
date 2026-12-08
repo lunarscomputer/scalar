@@ -3,6 +3,7 @@
 #include "parallel_control.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -89,24 +90,35 @@ constexpr std::size_t FAST_DIVISION_THRESHOLD =
     static_cast<std::size_t>(BIGINT_FAST_DIVISION_THRESHOLD);
 
 #ifdef BIGINT_ENABLE_MUL_STATS
-BigIntMulStats g_mul_stats;
+struct AtomicBigIntMulStats {
+    std::atomic<std::uint64_t> top_level_calls{0};
+    std::atomic<std::uint64_t> recursive_calls{0};
+    std::atomic<std::uint64_t> schoolbook_calls{0};
+    std::atomic<std::uint64_t> karatsuba_calls{0};
+    std::atomic<std::uint64_t> chunked_calls{0};
+    std::atomic<std::uint64_t> toom_calls{0};
+    std::atomic<std::uint64_t> ntt_calls{0};
+    std::atomic<std::uint64_t> max_depth{0};
+};
+AtomicBigIntMulStats g_mul_stats;
 
 void note_call(std::size_t depth, bool top_level) {
-    if (top_level) {
-        ++g_mul_stats.top_level_calls;
-    } else {
-        ++g_mul_stats.recursive_calls;
-    }
-    if (depth > g_mul_stats.max_depth)
-        g_mul_stats.max_depth = depth;
+    if (top_level)
+        g_mul_stats.top_level_calls.fetch_add(1, std::memory_order_relaxed);
+    else
+        g_mul_stats.recursive_calls.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t maximum = g_mul_stats.max_depth.load(std::memory_order_relaxed);
+    while (maximum < depth &&
+           !g_mul_stats.max_depth.compare_exchange_weak(
+               maximum, depth, std::memory_order_relaxed)) {}
 }
 
 #define SCALAR_MUL_CALL(depth, top) note_call((depth), (top))
-#define SCALAR_MUL_SCHOOLBOOK() (++g_mul_stats.schoolbook_calls)
-#define SCALAR_MUL_KARATSUBA() (++g_mul_stats.karatsuba_calls)
-#define SCALAR_MUL_CHUNKED() (++g_mul_stats.chunked_calls)
-#define SCALAR_MUL_TOOM() (++g_mul_stats.toom_calls)
-#define SCALAR_MUL_NTT() (++g_mul_stats.ntt_calls)
+#define SCALAR_MUL_SCHOOLBOOK() (g_mul_stats.schoolbook_calls.fetch_add(1, std::memory_order_relaxed))
+#define SCALAR_MUL_KARATSUBA() (g_mul_stats.karatsuba_calls.fetch_add(1, std::memory_order_relaxed))
+#define SCALAR_MUL_CHUNKED() (g_mul_stats.chunked_calls.fetch_add(1, std::memory_order_relaxed))
+#define SCALAR_MUL_TOOM() (g_mul_stats.toom_calls.fetch_add(1, std::memory_order_relaxed))
+#define SCALAR_MUL_NTT() (g_mul_stats.ntt_calls.fetch_add(1, std::memory_order_relaxed))
 #else
 #define SCALAR_MUL_CALL(depth, top) ((void)0)
 #define SCALAR_MUL_SCHOOLBOOK() ((void)0)
@@ -172,6 +184,40 @@ std::vector<BigInt::Limb> add_magnitude_vectors(
 }
 
 // Requires: larger >= smaller as magnitudes.
+void add_magnitude_in_place(
+    std::vector<BigInt::Limb>& larger,
+    const std::vector<BigInt::Limb>& other
+) {
+    const std::size_t count = std::max(larger.size(), other.size());
+    if (larger.size() < count)
+        larger.resize(count, 0);
+    std::uint64_t carry = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint64_t sum = static_cast<std::uint64_t>(larger[i]) +
+            (i < other.size() ? other[i] : 0) + carry;
+        larger[i] = static_cast<BigInt::Limb>(sum);
+        carry = sum >> 32;
+    }
+    if (carry != 0)
+        larger.push_back(static_cast<BigInt::Limb>(carry));
+}
+
+void subtract_magnitude_in_place(
+    std::vector<BigInt::Limb>& larger,
+    const std::vector<BigInt::Limb>& smaller
+) {
+    std::uint64_t borrow = 0;
+    for (std::size_t i = 0; i < larger.size(); ++i) {
+        const std::uint64_t sub =
+            (i < smaller.size() ? smaller[i] : 0) + borrow;
+        const std::uint64_t value = larger[i];
+        larger[i] = static_cast<BigInt::Limb>(value - sub);
+        borrow = value < sub ? 1 : 0;
+    }
+    while (!larger.empty() && larger.back() == 0)
+        larger.pop_back();
+}
+
 std::vector<BigInt::Limb> subtract_magnitude_vectors(
     const std::vector<BigInt::Limb>& larger,
     const std::vector<BigInt::Limb>& smaller
@@ -597,10 +643,15 @@ void toom3_multiply(
 
     const BigInt c0 = p0;
     const BigInt c4 = p4;
-    const BigInt e = (p1 - pm1) / BigInt(2);
-    const BigInt f = (p1 + pm1) / BigInt(2) - c0 - c4;
-    const BigInt c3 = (p2 - c0 - (e << 1) - (f << 2) - (c4 << 4)) /
-                      BigInt(6);
+    BigInt e = p1 - pm1;
+    e >>= 1;
+    BigInt f = p1 + pm1;
+    f >>= 1;
+    f -= c0;
+    f -= c4;
+    BigInt c3 = p2 - c0 - (e << 1) - (f << 2) - (c4 << 4);
+    if (c3.divide_small(6) != 0)
+        throw std::logic_error("Toom-3 interpolation was not exactly divisible");
     const BigInt c1 = e - c3;
     const BigInt c2 = f;
 
@@ -656,8 +707,8 @@ void multiply_recursive(
     if (NTT_THRESHOLD != 0 && nb >= NTT_THRESHOLD) {
         SCALAR_MUL_NTT();
         const auto product = scalar_detail::multiply_ntt(
-            std::vector<BigInt::Limb>(a, a + na),
-            std::vector<BigInt::Limb>(b, b + nb)
+            std::span<const BigInt::Limb>(a, na),
+            std::span<const BigInt::Limb>(b, nb)
         );
         std::copy(product.begin(), product.end(), out);
         return;
@@ -1288,21 +1339,72 @@ BigInt operator+(const BigInt& a, const BigInt& b) {
 }
 
 BigInt operator-(const BigInt& a, const BigInt& b) {
-    BigInt negated = b;
+    if (a.negative_ != b.negative_) {
+        BigInt result = BigInt::from_limbs(
+            add_magnitude_vectors(a.limbs_, b.limbs_));
+        if (!result.is_zero())
+            result.negative_ = a.negative_;
+        return result;
+    }
 
-    if (!negated.is_zero())
-        negated.negative_ = !negated.negative_;
-
-    return a + negated;
+    const int magnitude = compare_magnitude_vectors(a.limbs_, b.limbs_);
+    if (magnitude == 0)
+        return BigInt{};
+    BigInt result = magnitude > 0
+        ? BigInt::from_limbs(subtract_magnitude_vectors(a.limbs_, b.limbs_))
+        : BigInt::from_limbs(subtract_magnitude_vectors(b.limbs_, a.limbs_));
+    result.negative_ = magnitude > 0 ? a.negative_ : !a.negative_;
+    return result;
 }
 
 BigInt& BigInt::operator+=(const BigInt& rhs) {
-    *this = *this + rhs;
+    if (this == &rhs) {
+        multiply_small(2);
+        return *this;
+    }
+    if (negative_ == rhs.negative_) {
+        add_magnitude_in_place(limbs_, rhs.limbs_);
+        return *this;
+    }
+
+    const int magnitude = compare_magnitude_vectors(limbs_, rhs.limbs_);
+    if (magnitude == 0) {
+        limbs_.clear();
+        negative_ = false;
+    } else if (magnitude > 0) {
+        subtract_magnitude_in_place(limbs_, rhs.limbs_);
+    } else {
+        std::vector<Limb> result = rhs.limbs_;
+        subtract_magnitude_in_place(result, limbs_);
+        limbs_ = std::move(result);
+        negative_ = rhs.negative_;
+    }
     return *this;
 }
 
 BigInt& BigInt::operator-=(const BigInt& rhs) {
-    *this = *this - rhs;
+    if (this == &rhs) {
+        limbs_.clear();
+        negative_ = false;
+        return *this;
+    }
+    if (negative_ != rhs.negative_) {
+        add_magnitude_in_place(limbs_, rhs.limbs_);
+        return *this;
+    }
+
+    const int magnitude = compare_magnitude_vectors(limbs_, rhs.limbs_);
+    if (magnitude == 0) {
+        limbs_.clear();
+        negative_ = false;
+    } else if (magnitude > 0) {
+        subtract_magnitude_in_place(limbs_, rhs.limbs_);
+    } else {
+        std::vector<Limb> result = rhs.limbs_;
+        subtract_magnitude_in_place(result, limbs_);
+        limbs_ = std::move(result);
+        negative_ = !rhs.negative_;
+    }
     return *this;
 }
 
@@ -1999,10 +2101,26 @@ std::string BigInt::to_string() const {
 
 #ifdef BIGINT_ENABLE_MUL_STATS
 BigIntMulStats bigint_mul_stats() noexcept {
-    return g_mul_stats;
+    BigIntMulStats stats;
+    stats.top_level_calls = g_mul_stats.top_level_calls.load(std::memory_order_relaxed);
+    stats.recursive_calls = g_mul_stats.recursive_calls.load(std::memory_order_relaxed);
+    stats.schoolbook_calls = g_mul_stats.schoolbook_calls.load(std::memory_order_relaxed);
+    stats.karatsuba_calls = g_mul_stats.karatsuba_calls.load(std::memory_order_relaxed);
+    stats.chunked_calls = g_mul_stats.chunked_calls.load(std::memory_order_relaxed);
+    stats.toom_calls = g_mul_stats.toom_calls.load(std::memory_order_relaxed);
+    stats.ntt_calls = g_mul_stats.ntt_calls.load(std::memory_order_relaxed);
+    stats.max_depth = g_mul_stats.max_depth.load(std::memory_order_relaxed);
+    return stats;
 }
 
 void bigint_reset_mul_stats() noexcept {
-    g_mul_stats = BigIntMulStats{};
+    g_mul_stats.top_level_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.recursive_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.schoolbook_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.karatsuba_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.chunked_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.toom_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.ntt_calls.store(0, std::memory_order_relaxed);
+    g_mul_stats.max_depth.store(0, std::memory_order_relaxed);
 }
 #endif

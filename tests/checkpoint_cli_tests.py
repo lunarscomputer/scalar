@@ -327,7 +327,7 @@ def main() -> int:
         if process.poll() is not None:
             _, stderr = collect(process, "interrupted master run")
             fail(f"master computation finished before interruption: {stderr}")
-        process.send_signal(signal.SIGINT)
+        process.send_signal(signal.SIGTERM)
         _, stderr = collect(process, "interrupted master run")
         if process.returncode != 3:
             fail(f"master interrupt exited with {process.returncode}, expected 3: {stderr}")

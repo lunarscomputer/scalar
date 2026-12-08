@@ -12,12 +12,8 @@
 #include <string_view>
 #include <system_error>
 
-#ifdef __has_include
-#if __has_include(<filesystem>)
 #include <filesystem>
 namespace fs = std::filesystem;
-#endif
-#endif
 
 namespace {
 void usage(std::ostream& out) {
@@ -70,7 +66,7 @@ void sigint_handler(int /*sig*/) {
 int main(int argc, char** argv) {
     try {
         if (argc < 2 || std::string_view(argv[1]) == "--help") {
-            usage(argc < 2 ? std::cout : std::cout);
+            usage(argc < 2 ? std::cerr : std::cout);
             return argc < 2 ? 2 : 0;
         }
         const std::string command = argv[1];
@@ -198,6 +194,7 @@ int main(int argc, char** argv) {
         sa.sa_flags = 0;
         sa.sa_handler = sigint_handler;
         sigaction(SIGINT, &sa, nullptr);
+        sigaction(SIGTERM, &sa, nullptr);
 
         if (resume) {
             std::ifstream probe(checkpoint_path, std::ios::binary);
@@ -250,8 +247,6 @@ int main(int argc, char** argv) {
         }
 
         std::string tmp_output;
-#ifdef __has_include
-#if __has_include(<filesystem>)
         try {
             fs::path p(final_output);
             fs::path dir = p.parent_path();
@@ -260,12 +255,6 @@ int main(int argc, char** argv) {
         } catch (...) {
             tmp_output = final_output + ".tmp";
         }
-#else
-        tmp_output = final_output + ".tmp";
-#endif
-#else
-        tmp_output = final_output + ".tmp";
-#endif
 
         {
             std::ofstream out(tmp_output, std::ios::binary);
@@ -276,39 +265,21 @@ int main(int argc, char** argv) {
         }
 
         try {
-#ifdef __has_include
-#if __has_include(<filesystem>)
             fs::rename(tmp_output, final_output);
-#else
-            if (std::rename(tmp_output.c_str(), final_output.c_str()) != 0)
-                throw std::runtime_error("failed to rename output file");
-#endif
-#else
-            if (std::rename(tmp_output.c_str(), final_output.c_str()) != 0)
-                throw std::runtime_error("failed to rename output file");
-#endif
         } catch (...) {
             // Clean up temp file on failure.
             std::error_code ec;
-#ifdef __has_include
-#if __has_include(<filesystem>)
             fs::remove(tmp_output, ec);
-#endif
-#endif
-            (void)ec;
             throw;
         }
 
         scalar::remove_checkpoint(checkpoint_path);
         if (progress) std::cerr << "Done.\n";
         return 0;
+    } catch (const scalar::ComputationInterrupted& e) {
+        std::cerr << "scalar: " << e.what() << '\n';
+        return 3; // Distinct exit code for interruption
     } catch (const std::runtime_error& e) {
-        std::string msg = e.what();
-        if (msg.find("computation interrupted") != std::string::npos) {
-            // Graceful interruption: report the checkpoint state honestly.
-            std::cerr << "scalar: " << msg << '\n';
-            return 3; // Distinct exit code for interruption
-        }
         std::cerr << "scalar: " << e.what() << '\n';
         return 2;
     } catch (const std::exception& e) {

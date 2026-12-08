@@ -149,10 +149,10 @@ void throw_if_interrupted(const std::string& checkpoint_path, bool checkpoint_sa
     if (!g_interrupted.load(std::memory_order_relaxed))
         return;
     if (checkpoint_saved) {
-        throw std::runtime_error(
+        throw scalar::ComputationInterrupted(
             "computation interrupted; checkpoint saved at " + checkpoint_path);
     }
-    throw std::runtime_error(
+    throw scalar::ComputationInterrupted(
         "computation interrupted before the first checkpoint; no checkpoint was saved");
 }
 
@@ -746,7 +746,7 @@ std::string compute_pi_agm_checkpointed(
             checkpoint_saved = true;
 
             if (g_interrupted.load(std::memory_order_relaxed)) {
-                throw std::runtime_error(
+                throw scalar::ComputationInterrupted(
                     "computation interrupted; checkpoint saved at " + checkpoint_path);
             }
         }
@@ -754,10 +754,10 @@ std::string compute_pi_agm_checkpointed(
 
     if (g_interrupted.load(std::memory_order_relaxed)) {
         if (checkpoint_saved) {
-            throw std::runtime_error(
+            throw scalar::ComputationInterrupted(
                 "computation interrupted; checkpoint saved at " + checkpoint_path);
         }
-        throw std::runtime_error(
+        throw scalar::ComputationInterrupted(
             "computation interrupted before the first checkpoint; no checkpoint was saved");
     }
 
