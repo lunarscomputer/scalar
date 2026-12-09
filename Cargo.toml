@@ -1,0 +1,44 @@
+[package]
+name = "scalar_pi"
+version = "0.2.0"
+edition = "2021"
+description = "Fast, correct pi digits: Chudnovsky + binary splitting on a swappable bigint backend"
+license = "MIT OR Apache-2.0"
+default-run = "scalar_pi"
+# Note: optional `rug` (GMP) and `malachite` backends carry their own LGPL
+# terms; see README "Backends and licences" before shipping a static binary
+# or a WASM build that includes them. The default build uses only num-bigint
+# (MIT/Apache-2.0).
+
+[features]
+default = ["num-bigint"]
+# Pure-Rust baseline backend (MIT/Apache-2.0). No FFT multiplication, so it
+# is slow at very large digit counts; always available in the default build
+# as a dependency-free fallback.
+num-bigint = ["dep:num-bigint", "dep:num-traits", "dep:num-integer"]
+# GMP-backed backend (LGPL-3.0). Fastest native option; needs a C toolchain
+# and either system GMP headers or `m4` (to build the bundled GMP source).
+rug = ["dep:rug"]
+# Pure-Rust backend with fast multiplication (LGPL-3.0). The WebAssembly
+# candidate: no C toolchain required.
+malachite = ["dep:malachite-bigint", "dep:num-traits"]
+
+[dependencies]
+num-bigint = { version = "0.4", optional = true }
+num-traits = { version = "0.2", optional = true }
+num-integer = { version = "0.1", optional = true }
+rug = { version = "1.30", optional = true }
+malachite-bigint = { version = "0.15", optional = true }
+
+# The bench harness is a normal binary so it can be built with any subset
+# of backends: cargo run --release --features rug,malachite --bin bench
+[[bin]]
+name = "bench"
+path = "bench/bench.rs"
+
+# Fat LTO + single codegen unit measurably helps the pure-Rust backends.
+# (One optimization per commit per the build spec; recorded in bench/RESULTS.md.)
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

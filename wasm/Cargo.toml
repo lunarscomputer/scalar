@@ -1,0 +1,19 @@
+[package]
+name = "scalar-wasm"
+version = "0.2.0"
+edition = "2021"
+description = "WebAssembly build of Scalar pi (malachite backend, no C toolchain)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pure-Rust backend only: no GMP, no C build. malachite-bigint is
+# LGPL-3.0 (see the scalar_pi README before redistributing this build).
+scalar_pi = { path = "..", default-features = false, features = ["malachite"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

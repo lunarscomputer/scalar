@@ -1,289 +1,203 @@
-# scalar
+# Scalar — pi, fast and provably correct
 
-**An experiment in computing π.**
+Scalar computes pi to millions of decimal digits in about a second,
+using the Chudnovsky series with binary splitting on top of a proven
+big-integer library. The arithmetic heavy lifting (FFT multiplication,
+integer sqrt, base conversion) is the backend's job; Scalar itself is
+the algorithm, a thin backend abstraction, a CLI, a benchmark harness
+and a WebAssembly demo — small enough to read in an afternoon.
 
-scalar is an experimental arbitrary-precision computation project built around a simple question: how far can we push the computation of π through carefully engineered arithmetic?
-
-The project starts at the foundation: building a high-performance integer arithmetic engine from scratch, then using it to explore algorithms for computing π at increasingly large precision.
-
-Written in modern C++, scalar is an ongoing exploration of numerical algorithms, multiplication strategies, memory management, and computational performance.
-
-## The idea
-
-Computing π to an enormous number of digits is not simply a matter of running a formula for longer.
-
-At scale, the arithmetic itself becomes the problem.
-
-Multiplication, memory allocation, intermediate values, recursion, and parallel execution all influence how efficiently a computation can progress. The algorithms chosen matter just as much as their implementation.
-
-scalar approaches this from the ground up: rather than depending on an existing arbitrary-precision arithmetic library, it develops its own numerical foundation and optimizes it for the demands of large-scale computation.
-
-## Mathematical foundation
-
-The long-term goal is to implement high-precision π computation using the **Chudnovsky algorithm**, supported by binary splitting.
-
-The intended computation pipeline is:
-
-1. **Arbitrary-precision arithmetic** — represent and manipulate integers beyond native machine limits.
-2. **Fast multiplication** — implement and optimize multiplication algorithms for increasingly large operands.
-3. **Division and square roots** — expand the arithmetic engine to support the operations required by numerical computation.
-4. **Binary splitting** — evaluate the Chudnovsky series efficiently.
-5. **Parallel computation** — explore distributing independent subcomputations across CPU threads.
-6. **Precision and verification** — validate results and measure actual computation throughput.
-
-These are development goals, not claims of functionality already implemented.
-
-## Arithmetic engine
-
-The current foundation is a custom `BigInt` implementation.
-
-It uses:
-
-- C++20 and standard library containers.
-- Little-endian 32-bit limbs.
-- Base-\(2^{32}\) integer representation.
-- Signed-magnitude arithmetic.
-- Schoolbook multiplication for smaller operands.
-- Recursive Karatsuba multiplication for larger operands.
-- Recursive Toom-3 multiplication for large, balanced operands.
-- NTT multiplication with two-prime CRT reconstruction at larger sizes.
-- Compile-time configurable multiplication thresholds.
-
-The current defaults use schoolbook through 96 limbs, Karatsuba through 1024
-limbs, then Toom-3 for balanced products. NTT/CRT is implemented and covered
-by differential tests, but remains disabled in the default build
-(`SCALAR_NTT_THRESHOLD=0`): local runs on this CPU found it slower than Toom-3
-at 8,192 and 16,384 limbs. Set `SCALAR_NTT_THRESHOLD` to experiment with the
-NTT path. Toom's five products run on up to four workers in the
-8,192–16,383-limb size window; this measured about 2.2× faster at 8,192 limbs
-than sequential Toom on the current machine. Set
-`SCALAR_PARALLEL_MULTIPLY_THRESHOLD=0` to disable it. Crossover values are
-machine-dependent and should be measured before changing the defaults.
-
-The implementation is designed to be developed and optimized independently of the eventual π computation layer.
-
-## Multiplication and performance
-
-Multiplication is one of the central performance concerns in arbitrary-precision computation.
-
-scalar currently uses a hybrid multiplication strategy:
-
-**Schoolbook multiplication**
-
-The straightforward base-case algorithm, used when operands are below the Karatsuba threshold.
-
-**Karatsuba multiplication**
-
-A recursive multiplication algorithm that reduces the number of submultiplications from four to three.
-
-**Toom-3 multiplication**
-
-Splits operands into three parts, evaluates at five points, and interpolates
-with signed arbitrary-precision intermediates. It is used for large balanced
-operands.
-
-The cutoffs are configurable through `SCALAR_KARATSUBA_THRESHOLD`,
-`SCALAR_TOOM_THRESHOLD`, and `SCALAR_NTT_THRESHOLD`, allowing benchmarked
-configurations without changing the arithmetic implementation.
-
-The arithmetic layer also includes Knuth division, integer square root, GCD,
-extended GCD, modular exponentiation, and decimal fixed-point operations.
-
-## Computing π
-
-The CLI computes π with Chudnovsky binary splitting and the custom `BigInt`
-implementation:
-
-```bash
-./build/scalar pi --digits 1000 --progress --output pi.txt
-./build/scalar pi --digits 10000 --parallel --progress
-./build/scalar pi --algorithm agm --digits 1000
-./build/scalar pi --algorithm master --digits 1000 --parallel
-./build/scalar pi --digits 10 --round
-./build/scalar verify-pi pi-reference.txt --digits 1000
+```sh
+cargo run --release --features rug -- 1000000   # 1M digits after the point
 ```
 
-`--digits` counts digits after the decimal point. Results are truncated by
-default; `--round` rounds to nearest with ties away from zero. `verify-pi`
-compares the requested prefix against a local
-reference file. Chudnovsky uses binary splitting by default; Gauss–Legendre
-AGM is available as an independent cross-check.
+Prints `3.<one million digits> time_ms=<elapsed>`.
 
-`--algorithm master` selects the automatic Chudnovsky pipeline: binary
-splitting combines the series efficiently, and BigInt dispatch chooses
-schoolbook, Karatsuba, Toom-3, or (when enabled and benchmarked) NTT
-multiplication according to operand size. It accepts `--parallel`/`--thread`
-for the Chudnovsky split and does not run the slower sequential AGM verifier.
-Without `--parallel`, all multiplication work is single-threaded; with it,
-splitting and eligible large products may use multiple workers.
-Use `--algorithm agm` explicitly when you want the independent AGM comparison.
+## How it works (the 2-minute version)
 
-Performance experiments currently examine:
-
-- Multiplication latency across operand sizes.
-- Karatsuba threshold selection.
-- Allocation count and cumulative allocation traffic.
-- Peak temporary memory.
-- Recursive intermediate values.
-- Opportunities for reusable scratch memory.
-
-The objective is not simply to produce more digits. It is to understand and improve the computational cost of producing them.
-
-## Correctness and verification
-
-Performance is meaningless if the arithmetic is wrong.
-
-scalar includes unit tests, randomized stress tests, and an independent Python verification workflow.
-
-The test coverage includes:
-
-- Positive and negative integer arithmetic.
-- Randomized multiplication.
-- Unequal operand lengths.
-- Zero and internal-zero limbs.
-- Maximum-value limb patterns.
-- Large multiplication results.
-- Algebraic identities and edge cases.
-- Cross-verification against Python's arbitrary-precision integers.
-
-Benchmark outputs are independently checked rather than trusted solely because the C++ implementation produced them.
-
-## Architecture
-
-The project is organized around a small C++ core:
-
-```text
-scalar/
-├── include/
-│   └── bigint.hpp
-├── src/
-│   ├── bigint.cpp
-│   └── main.cpp
-├── tests/
-│   ├── bigint_tests.cpp
-│   ├── bigint_stress.cpp
-│   ├── karatsuba_bench.cpp
-│   ├── alloc_profile.cpp
-│   └── verify_karatsuba.py
-├── CMakeLists.txt
-└── README.md
-```
-
-The arithmetic implementation is separated from its executable, tests, and performance experiments.
-
-## Technology
-
-| Component | Technology |
-|---|---|
-| Language | C++20 |
-| Build system | CMake |
-| Compiler | GCC / compatible C++20 compiler |
-| Integer representation | Custom base-\(2^{32}\) BigInt |
-| Multiplication | Schoolbook + Karatsuba |
-| Verification | Python arbitrary-precision integers |
-| Testing | CTest |
-| Optimization | Compiler optimizations and architecture-specific tuning |
-
-There are no external arbitrary-precision arithmetic dependencies.
+The Chudnovsky series converges at ~14.18 digits per term, so 1M
+digits needs ~70,500 terms. Adding those terms one at a time as
+rationals would be hopeless; **binary splitting** instead walks a
+binary tree over the term range `[0, N)`. Each tree node returns three
+big integers `(P, Q, T)` summarising its slice of the series (leaves
+use `p(k) = (6k-5)(2k-1)(6k-1)`, `q(k) = k³·640320³/24`,
+`t(k) = (13591409 + 545140134k)·p(k)·(-1)^k`); children combine with
+`P = P₁P₂`, `Q = Q₁Q₂`, `T = T₁Q₂ + P₁T₂`. The big multiplications
+happen on balanced operands — exactly what GMP/malachite FFT
+multiplication is good at — and independent subtrees are embarrassingly
+parallel. At the root, one scaled square root and division finishes:
+`pi = 426880·√10005·Q/T`, carried at `digits + 20` guard digits and
+truncated. The full derivation is in the comment at the top of
+`src/chudnovsky/mod.rs`.
 
 ## Building
 
-### Requirements
+| You want | Command |
+|---|---|
+| Baseline (pure Rust, always works) | `cargo build --release` |
+| Fast native (GMP via rug) | `cargo build --release --features rug` |
+| Pure-Rust fast (malachite) | `cargo build --release --features malachite` |
+| All backends (bench/CLI can switch at runtime) | `cargo build --release --features rug,malachite` |
+| WebAssembly demo | `./wasm/build.sh` then serve `wasm/dist/` |
 
-- A C++20-compatible compiler.
-- CMake 3.20 or newer.
-- Python 3 for independent multiplication verification.
+`rug` needs a C toolchain: either system GMP headers
+(`gmp-devel` on Fedora, `libgmp-dev` on Debian/Ubuntu) **or** `m4` and
+`gcc`, in which case `gmp-mpfr-sys` compiles the bundled GMP source.
+Without either, use malachite — no C build at all.
 
-### Compile
+## Usage
 
-```bash
-git clone https://github.com/augustmoon/scalar.git --depth=1
-cd scalar
-
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j2
+```sh
+scalar <digits> [--backend rug|malachite|num-bigint] [--threads N] [--timings] [--json]
 ```
 
-### Run tests
+`<digits>` is the number of digits *after* the decimal point. Default
+output is one line, `3.<digits> time_ms=<ms>`; `--timings` adds the
+per-phase breakdown on stderr (binary splitting / sqrt+divide /
+decimal conversion), `--json` emits a machine-readable object for the
+bench harness. Defaults: fastest compiled-in backend, thread count =
+available parallelism.
 
-```bash
-ctest --test-dir build --output-on-failure
+## Backends and licences
+
+The algorithm is written once against the small `BigIntBackend` trait
+in `src/backend/mod.rs`; each adapter is a directory-mate
+(`num_bigint_backend.rs`, `rug_backend.rs`, `malachite_backend.rs`).
+
+| Backend | Licence | Pure Rust | Role |
+|---|---|---|---|
+| num-bigint | MIT or Apache-2.0 | Yes | Baseline. No FFT multiplication — correct everywhere, slow at 1M digits. Its native decimal conversion is quadratic, so the adapter adds a divide-and-conquer conversion. |
+| malachite (`malachite-bigint`) | LGPL-3.0 | Yes | Fastest in our measurements and pure Rust; the WebAssembly backend. |
+| rug (GMP) | LGPL-3.0 | No (C build) | Fastest native option (GMP FFT multiply + subquadratic conversion). |
+
+**Licence caution (LGPL):** shipping a *static* binary or a WASM build
+that links malachite/rug brings LGPL obligations (relinking/source
+availability). The default build and the test suite use only
+num-bigint (MIT/Apache-2.0); check the terms before redistributing a
+linked build.
+
+## Performance
+
+Headline target from the spec: **1,000,000 digits in ~1 s**
+single-threaded on the author's i3. Measured on the author's Fedora
+box (host `fedora`: Fedora Linux 45 x86_64, kernel 7.3.8-300.fc45,
+Intel i3-10100 @ 3.60 GHz, 4 cores/8 threads — the i3 class the
+target names; numbers are **not** comparable across machines) with
+this repo's bench harness:
+
+- **What the timer includes:** binary splitting + sqrt/divide +
+  decimal conversion. It **excludes printing** — in the CLI the
+  elapsed time is captured before the output is written (verified
+  with a deliberately stalled stdout reader: wall time 4.45 s,
+  reported `time_ms=438`). Excluding decimal conversion,
+  malachite's 1M single-thread run would be ~332 ms instead of
+  406 ms; the 1 s conclusion holds either way.
+- **Correctness of the full 1M:** diffed against external sources,
+  not just our own fixture — identical to Peter Trüb's pi2e
+  world-record digits (computed with y-cruncher) for all 1,000,001
+  digits (SHA-256 `130203eb…e18`), and to the OEIS A000796 b-file
+  prefix. See `fixtures/check_external.py` to reproduce.
+
+| digits | backend | threads | total | binary splitting | sqrt+divide | decimal |
+|---:|---|---:|---:|---:|---:|---:|
+| 100,000 | malachite | 1 | 23 ms | 12 ms | 6 ms | 4 ms |
+| 100,000 | rug | 1 | 24 ms | 13 ms | 6 ms | 3 ms |
+| 100,000 | num-bigint | 1 | 144 ms | 25 ms | 103 ms | 14 ms |
+| 1,000,000 | malachite | 1 | **406 ms** | 253 ms | 79 ms | 73 ms |
+| 1,000,000 | rug | 1 | **528 ms** | 338 ms | 108 ms | 81 ms |
+| 1,000,000 | num-bigint | 1 | 5,561 ms | 989 ms | 4,021 ms | 550 ms |
+| 1,000,000 | malachite | 8 | 249–329 ms | 93–149 ms | ~80–106 ms | ~73 ms |
+| 1,000,000 | rug | 8 | 331–349 ms | 132–138 ms | ~119–127 ms | ~82 ms |
+| 1,000,000 | num-bigint | 8 | 5,215 ms | 547 ms | 4,122 ms | 545 ms |
+| 10,000,000 | malachite | 8 | 4,421 ms | 2,065 ms | 1,224 ms | 1,130 ms |
+| 100,000,000 | malachite | 8 | 72.5 s | 39.7 s | 16.0 s | 16.7 s |
+| 100,000,000 | rug | 8 | 107.5 s | 56.3 s | 25.0 s | 26.2 s |
+
+So the headline target is met **single-threaded** by both fast
+backends (malachite is the fastest here — 0.41 s — and pure Rust),
+10M digits take ~4.4 s parallel, and the 100M stretch goal completes
+in ~73 s parallel with malachite and rug agreeing digit-for-digit.
+Honest losers: num-bigint is **13.7× slower at 1M** — 5,561 ms vs
+malachite's 406 ms, both *totals* including decimal conversion,
+single-threaded, same machine and binary (a later spot run at
+423 ms gives 13.1×). *Why* is more interesting than the ratio: its
+binary splitting is fine (989 ms), but its sqrt+divide phase is
+4,021 ms (72% of its runtime). That phase is **serial in Scalar's
+code path for every backend** — one thread calling the backend's
+sqrt/divide — so threading is not the differentiator (the 8-thread
+num-bigint row confirms it: binary splitting 989→547 ms, sqrt+divide
+flat at ~4.1 s; sampling `/proc` during the run saw up to 12 threads
+for the parallel phase). A sub-step micro-profile at 1M-digit sizes
+shows where its phase goes: **sqrt ≈ 3.1 s** (malachite 27 ms, rug
+30 ms), division ≈ 259 ms (38/51 ms), the rest pow10/multiplies
+≈ 265 ms. The likely cause is the backend arithmetic families —
+the spec already notes num-bigint has **no FFT multiplication**,
+while GMP/malachite use FFT-class multiplication with the fast
+Newton/reciprocal sqrt and division built on it; that mechanism is
+the plausible explanation consistent with the profile, not a claim
+about either library's internals beyond it. Decimal conversion is
+not the bottleneck at 1M for any backend (num-bigint's adapter uses
+a divide-and-conquer conversion to keep it that way); it becomes
+visible at 10M+ but stays behind binary splitting.
+
+Methodology, phase breakdowns and the full dated log — including
+where each backend loses — live in [`bench/RESULTS.md`](bench/RESULTS.md).
+`./bench/run.sh` reproduces and appends a new entry (same code on
+every backend, verified digit-for-digit against the fixtures before
+any number is printed).
+
+## Correctness
+
+Trust, but verify — cheaply:
+
+- The first 1,000 digits are hardcoded as a unit test
+  (`fixtures/pi_1000.txt`, included by `src/chudnovsky/mod.rs`).
+- 10k / 100k / 1M digits are checked against reference files generated
+  **independently** by `fixtures/generate_reference.py` (plain Python
+  big integers, no shared code with the Rust side).
+- Every compiled backend must produce identical output on every
+  fixture; the bench harness enforces this before printing timings.
+- A failing correctness test blocks optimization work.
+
+```sh
+cargo test --release                                  # 1k + 10k, all backends compiled in
+cargo test --release --features rug,malachite -- --ignored   # + 100k & 1M gate
 ```
 
-### Verify multiplication
+## WebAssembly demo
 
-```bash
-python3 tests/verify_karatsuba.py
+`./wasm/build.sh` compiles the malachite build to
+`wasm32-unknown-unknown` (hand-rolled 20-line ABI, no wasm-bindgen)
+and assembles `wasm/dist/` with a tiny page: pick a digit count, watch
+the live timer while a Web Worker computes, then the digits stream in
+and a SHA-256 is shown for comparison with `fixtures/checksums.sha256`.
+(Binary splitting is all-or-nothing, so digits appear when the
+computation finishes and are revealed progressively — the page says
+so.) Serve it with `python3 -m http.server --directory wasm/dist`.
+
+## Layout
+
+```
+src/backend/     trait + one adapter per library (num-bigint, rug, malachite)
+src/chudnovsky/  binary splitting, written once against the trait
+src/cli/         scalar <digits> prints digits and timing
+src/main.rs      thin binary entry point
+bench/           repeatable benchmark harness (bench.rs) + RESULTS.md log
+fixtures/        reference digits, checksums, independent generator
+wasm/            WebAssembly demo (crate, page, build script)
 ```
 
-### Benchmark multiplication
+## Status against the build spec
 
-```bash
-./build/karatsuba-bench
-```
-
-To measure the experimental NTT path, configure a separate build with
-`-DSCALAR_NTT_THRESHOLD=8192` and run its `multiply-bench` target.
-
-Release builds use aggressive compiler optimization and native architecture tuning where configured.
-
-## Development roadmap
-
-scalar is an ongoing experiment. Its development is organized around expanding the arithmetic foundation before introducing increasingly expensive numerical algorithms.
-
-**Arithmetic**
-
-- [x] Arbitrary-precision signed integers.
-- [x] Schoolbook multiplication.
-- [x] Recursive Karatsuba multiplication.
-- [x] Toom-3 multiplication.
-- [x] Configurable multiplication threshold.
-- [x] Randomized and edge-case multiplication testing.
-- [x] Division.
-- [x] Integer square root.
-- [x] GCD, extended GCD, and modular exponentiation.
-- [x] NTT multiplication and CRT reconstruction.
-- [ ] FFT multiplication.
-- [ ] Further multiplication optimization.
-
-**Memory and performance**
-
-- [x] Multiplication benchmarks.
-- [x] Threshold benchmarking.
-- [x] Allocation profiling.
-- [x] Reusable scratch-memory workspace for recursive multiplication.
-- [ ] Reduced temporary allocation overhead.
-- [x] Larger-scale performance profiling through 16,384 limbs.
-- [x] Four-worker Toom multiplication in a benchmarked size window.
-
-**π computation**
-
-- [x] Decimal fixed-point arithmetic infrastructure with truncation and rounding.
-- [x] Chudnovsky algorithm.
-- [x] Binary splitting.
-- [x] Gauss–Legendre AGM comparison algorithm.
-- [x] Optional four-worker parallel binary splitting.
-- [x] CLI precision selection, progress, output files, and reference-prefix verification.
-- [x] Known-digit and exact reference-prefix verification.
-- [x] 100,000-digit generation smoke run; sequential and parallel output matched.
-- [ ] Million-digit reference run and larger-scale generation profiling.
-
-## Design philosophy
-
-**Build the foundation. Measure the cost. Improve the algorithm.**
-
-scalar is intentionally being developed from the arithmetic layer upward. Each optimization should be measurable, each mathematical operation should be verifiable, and performance improvements should be demonstrated rather than assumed.
-
-The project prioritizes correctness, reproducibility, and understanding the underlying computation over premature complexity.
-
-## Licensing
-
-scalar is licensed under the [MIT License](LICENSE).
-
-The MIT License permits use, modification, distribution, and commercial use, provided that the copyright and license notice are included with copies or substantial portions of the software.
-
----
-
-**π is a constant. Computing it is an engineering problem.**
-
-scalar is an experiment in finding out how far we can take it.
+- [x] **M0** Harness — CLI, bench runner, reference fixtures.
+- [x] **M1** Correct on a library — Chudnovsky + binary splitting at
+  1k/10k/100k/1M against independent fixtures.
+- [x] **M2** Backend comparison — same code on every candidate;
+  table above and in `bench/RESULTS.md`.
+- [x] **M3** Parallelism — independent subtrees on multiple threads
+  (measured in the bench log).
+- [x] **M4** WebAssembly demo — worker-computed page with live timer.
+- [ ] **M5** Product layer — deliberately not started: the spec gives
+  it its own spec once M4 ships.
+- [ ] Optional Scalar Core track (from-scratch bigint) — not started,
+  per spec only after M4 and only if it can get close to the M2 winner.

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scalar — pi in WebAssembly</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 880px; padding: 0 1rem; line-height: 1.5; }
+  h1 { font-size: 1.5rem; }
+  .controls { display: flex; gap: 0.75rem; align-items: end; flex-wrap: wrap; margin: 1rem 0; }
+  label { display: grid; gap: 0.25rem; font-weight: 600; }
+  input, select { font: inherit; padding: 0.35rem 0.5rem; }
+  button { font: inherit; padding: 0.4rem 1rem; cursor: pointer; }
+  button:disabled { cursor: default; opacity: 0.5; }
+  #timer { font-variant-numeric: tabular-nums; font-size: 1.25rem; font-weight: 700; }
+  #output { white-space: pre-wrap; word-break: break-all; background: color-mix(in srgb, CanvasText 8%, transparent); padding: 1rem; border-radius: 8px; font-family: ui-monospace, monospace; font-size: 0.85rem; min-height: 6rem; }
+  #meta { font-family: ui-monospace, monospace; font-size: 0.8rem; word-break: break-all; }
+  .note { opacity: 0.8; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<h1>Scalar — pi digits, computed in your browser</h1>
+<p>
+  The same Chudnovsky + binary-splitting code as the native CLI, compiled to
+  WebAssembly with the pure-Rust malachite backend. Pick a digit count and press
+  compute: the timer runs while the Web Worker calculates, then the finished
+  digits stream into view with a SHA-256 you can check against
+  <code>fixtures/checksums.sha256</code> in the repository.
+</p>
+<p class="note">
+  Honest note: binary splitting is all-or-nothing — no digit is final until the
+  last square root and division — so the digits appear once the computation
+  finishes and are then revealed progressively on this page.
+</p>
+<div class="controls">
+  <label>Digits after the decimal point
+    <input id="digits" type="number" value="10000" min="1" max="1000000" step="1000">
+  </label>
+  <button id="compute">Compute pi</button>
+  <button id="copy" disabled>Copy digits</button>
+  <span id="timer" aria-live="polite">0.00 s</span>
+</div>
+<p id="status" role="status"></p>
+<pre id="output" aria-label="pi digits"></pre>
+<p id="meta"></p>
+<script type="module" src="main.js"></script>
+</body>
+</html>

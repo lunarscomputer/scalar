@@ -1,33 +1,4 @@
-# CMake build output
-build*/
-cmake-build-*/
-
-# clangd / editor caches
-.cache/
-.vscode/
-.idea/
-
-# Generated benchmark output
-bench-*.tsv
-
-# Checkpoints
-*.ckpt
-
-# Astro build output and generated types
-dist/
-.astro/
-
-# Dependencies
-node_modules/
-
-# Package-manager logs
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-
-# Environment variables
-.env*
-
-# macOS files
-.DS_Store
+/target/
+wasm/target/
+wasm/dist/
+*.wasm
