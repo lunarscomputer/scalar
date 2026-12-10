@@ -185,6 +185,18 @@ src/main.rs      thin binary entry point
 bench/           repeatable benchmark harness (bench.rs) + RESULTS.md log
 fixtures/        reference digits, checksums, independent generator
 wasm/            WebAssembly demo (crate, page, build script)
+docs/            project site (GitHub Pages): page, recording, brand assets
+```
+
+## Website
+
+`docs/` is a dependency-free static site (August Moon style, brand
+SVGs in `brand/`, copied into `docs/assets/brand/` for Pages) with
+the recording, headline benchmarks, and the same WebAssembly demo
+embedded as a live widget. Preview locally:
+
+```sh
+python3 -m http.server --directory docs 8000   # then open http://localhost:8000
 ```
 
 ## Status against the build spec
