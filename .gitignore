@@ -2,4 +2,3 @@
 wasm/target/
 wasm/dist/
 *.wasm
-!docs/assets/wasm/*.wasm

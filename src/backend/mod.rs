@@ -56,14 +56,15 @@ pub trait BigIntBackend {
 /// Names of every backend compiled into this build, in preference order
 /// for the CLI default (fastest native first, pure-Rust baseline last).
 pub fn available_backends() -> Vec<&'static str> {
-    let mut v = Vec::new();
-    #[cfg(feature = "rug")]
-    v.push(rug_backend::RugBackend::name());
-    #[cfg(feature = "malachite")]
-    v.push(malachite_backend::MalachiteBackend::name());
-    #[cfg(feature = "num-bigint")]
-    v.push(num_bigint_backend::NumBigIntBackend::name());
-    v
+    [
+        #[cfg(feature = "rug")]
+        rug_backend::RugBackend::name(),
+        #[cfg(feature = "malachite")]
+        malachite_backend::MalachiteBackend::name(),
+        #[cfg(feature = "num-bigint")]
+        num_bigint_backend::NumBigIntBackend::name(),
+    ]
+    .to_vec()
 }
 
 #[cfg(test)]
@@ -101,7 +102,10 @@ mod tests {
 
         // Division truncates toward zero, including for negatives.
         let neg7 = B::neg(&B::from_u64(7));
-        assert_eq!(B::to_decimal_string(&B::div(&B::from_u64(1000), &B::from_u64(7))), "142");
+        assert_eq!(
+            B::to_decimal_string(&B::div(&B::from_u64(1000), &B::from_u64(7))),
+            "142"
+        );
         assert_eq!(B::to_decimal_string(&B::div(&neg7, &B::from_u64(2))), "-3");
         assert_eq!(B::to_decimal_string(&B::div(&B::from_u64(7), &neg7)), "-1");
         // Truncation toward zero (floor division would give -1 here).

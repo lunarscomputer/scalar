@@ -46,6 +46,10 @@ machine. `bench/run.sh` now records OS + kernel in each new entry.
 
 - **binary splitting** — evaluating (P, Q, T) over all terms.
 - **sqrt+divide** — the final `426880 * sqrt(10005 * 10^(2n)) * Q / T`.
+  On multi-threaded native runs the sqrt is overlapped with binary
+  splitting (since 2026-12-11), so this column is the critical-path
+  tail: any remaining sqrt wait plus the final multiply/divide. The
+  columns still sum to the total.
 - **decimal conversion** — turning the final integer into a decimal
   string. The spec calls this out explicitly: if the backend's native
   conversion is the bottleneck at 1M+ digits, a divide-and-conquer
@@ -204,3 +208,37 @@ the OEIS prefix all agree. SHA-256 of the full digit string
   GMP/malachite pair FFT-class multiplication with fast sqrt and
   division. The measured facts are the timings above; the internal
   mechanism is the consistent-but-unverified explanation.
+
+## 2026-12-11 — overlap the final sqrt with binary splitting
+
+- Change: with `--threads > 1` on native targets, `compute_pi_timed`
+  starts the scaled `sqrt(10005) * 10^n` (and the 426880 multiply) on
+  its own worker while binary splitting runs. The sqrt depends only on
+  the digit count, not on the series. With more than four threads,
+  binary splitting uses `threads - 1` workers so the run still uses the
+  requested thread count; with 2–4 threads it keeps all of them and the
+  sqrt oversubscribes by one, because taking a worker away from binary
+  splitting costs more than the sqrt can hide (1M at 2 threads:
+  ~276–286 ms with both workers on binary splitting versus ~396–403 ms
+  with one). `--threads 1` is unchanged and remains strictly
+  single-threaded; wasm32 has no workers. The `sqrt+divide` column is
+  now the critical-path tail (any remaining sqrt wait + final
+  multiply/divide), so the phase columns still sum to the total.
+- Same box as the entries above (host `fedora`, i3-10100; run-to-run
+  variance from frequency scaling applies). Before/after medians:
+
+| case | before | after |
+|---|---:|---:|
+| 1M malachite, 8 threads | 297 ms total; 92 ms sqrt+divide | 267 ms total; 56 ms sqrt+divide |
+| 10M malachite, 8 threads | 5,342 ms total; 1,293 ms sqrt+divide | 4,858 ms total; 681 ms sqrt+divide |
+| 1M malachite, 1 thread | 457 ms total; 100 ms sqrt+divide | 438 ms total; 89 ms sqrt+divide |
+| 1M num-bigint, 8 threads | 5,215 ms total (pre-overlap log); 4,122 ms sqrt+divide | 4,909–5,326 ms total; 3,668–4,129 ms sqrt+divide |
+
+- Raw totals: before 1M/8t 290, 302, 329, 290, 297; 10M/8t 5,342,
+  5,343; 1M/1t 460, 444, 457, 448, 533. After 1M/8t 287, 279, 259,
+  269, 264, 257; 10M/8t 4,858, 4,975, 4,803; 1M/1t 439, 437.
+- The 1M num-bigint after spread is wide (4.9–5.3 s): its sqrt is
+  still ~3.1 s, so overlap hides only the ~0.6 s binary-splitting
+  phase and contention can make the tail slower. The fast backends,
+  where the sqrt is a small fraction of binary splitting, gain the
+  most.

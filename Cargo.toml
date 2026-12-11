@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2021"
 description = "Fast, correct pi digits: Chudnovsky + binary splitting on a swappable bigint backend"
 license = "MIT OR Apache-2.0"
-default-run = "scalar_pi"
+default-run = "scalar"
 # Note: optional `rug` (GMP) and `malachite` backends carry their own LGPL
 # terms; see README "Backends and licences" before shipping a static binary
 # or a WASM build that includes them. The default build uses only num-bigint
@@ -29,6 +29,10 @@ num-traits = { version = "0.2", optional = true }
 num-integer = { version = "0.1", optional = true }
 rug = { version = "1.30", optional = true }
 malachite-bigint = { version = "0.15", optional = true }
+
+[[bin]]
+name = "scalar"
+path = "src/main.rs"
 
 # The bench harness is a normal binary so it can be built with any subset
 # of backends: cargo run --release --features rug,malachite --bin bench

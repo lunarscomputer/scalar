@@ -87,7 +87,7 @@ const DC_THRESHOLD_DIGITS: usize = 4096;
 fn magnitude_to_decimal(n: &BigUint) -> String {
     // Estimate decimal digits from the bit length: digits ~= bits * log10(2).
     let bits = n.bits();
-    let est_digits = (bits as f64 * 0.3010299956639812) as usize + 1;
+    let est_digits = (bits as f64 * std::f64::consts::LOG10_2) as usize + 1;
     if est_digits <= DC_THRESHOLD_DIGITS {
         return n.to_string();
     }

@@ -26,19 +26,22 @@ pub fn compute(
     match name.as_str() {
         #[cfg(feature = "rug")]
         "rug" => {
-            let (s, t) = compute_pi_timed::<crate::backend::rug_backend::RugBackend>(digits, threads);
+            let (s, t) =
+                compute_pi_timed::<crate::backend::rug_backend::RugBackend>(digits, threads);
             Ok((s, t, "rug"))
         }
         #[cfg(feature = "malachite")]
         "malachite" => {
-            let (s, t) =
-                compute_pi_timed::<crate::backend::malachite_backend::MalachiteBackend>(digits, threads);
+            let (s, t) = compute_pi_timed::<crate::backend::malachite_backend::MalachiteBackend>(
+                digits, threads,
+            );
             Ok((s, t, "malachite"))
         }
         #[cfg(feature = "num-bigint")]
         "num-bigint" => {
-            let (s, t) =
-                compute_pi_timed::<crate::backend::num_bigint_backend::NumBigIntBackend>(digits, threads);
+            let (s, t) = compute_pi_timed::<crate::backend::num_bigint_backend::NumBigIntBackend>(
+                digits, threads,
+            );
             Ok((s, t, "num-bigint"))
         }
         other => Err(format!(
@@ -99,29 +102,36 @@ pub fn main_from_args() {
             "--json" => json = true,
             "--backend" => {
                 i += 1;
-                backend = args.get(i).cloned();
-                if backend.is_none() {
-                    eprintln!("--backend needs a value\n{}", usage(&args[0]));
-                    std::process::exit(2);
-                }
-            }
-            "--threads" => {
-                i += 1;
-                threads = args.get(i).and_then(|v| v.parse().ok());
-                if threads.is_none() {
-                    eprintln!("--threads needs a numeric value\n{}", usage(&args[0]));
-                    std::process::exit(2);
-                }
-            }
-            other if !other.starts_with('-') && digits.is_none() => {
-                match other.parse::<usize>() {
-                    Ok(v) => digits = Some(v),
-                    Err(_) => {
-                        eprintln!("invalid digits: {other}\n{}", usage(&args[0]));
+                match args.get(i) {
+                    // A backend name is a bare word; refusing a leading `-`
+                    // catches `--backend --json` instead of treating the
+                    // next flag as a backend.
+                    Some(value) if !value.starts_with('-') => {
+                        backend = Some(value.clone());
+                    }
+                    _ => {
+                        eprintln!("--backend needs a value\n{}", usage(&args[0]));
                         std::process::exit(2);
                     }
                 }
             }
+            "--threads" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(value) if value >= 1 => threads = Some(value),
+                    _ => {
+                        eprintln!("--threads needs a positive integer\n{}", usage(&args[0]));
+                        std::process::exit(2);
+                    }
+                }
+            }
+            other if !other.starts_with('-') && digits.is_none() => match other.parse::<usize>() {
+                Ok(v) => digits = Some(v),
+                Err(_) => {
+                    eprintln!("invalid digits: {other}\n{}", usage(&args[0]));
+                    std::process::exit(2);
+                }
+            },
             other => {
                 eprintln!("unknown argument: {other}\n{}", usage(&args[0]));
                 std::process::exit(2);

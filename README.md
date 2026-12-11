@@ -92,6 +92,15 @@ this repo's bench harness:
   reported `time_ms=438`). Excluding decimal conversion,
   malachite's 1M single-thread run would be ~332 ms instead of
   406 ms; the 1 s conclusion holds either way.
+- **Parallel sqrt overlap:** on native runs with `--threads > 1`, the
+  scaled sqrt starts on its own worker while binary splitting runs (it
+  depends only on the digit count). With more than four threads,
+  binary splitting yields one worker to the sqrt so the run still uses
+  the requested count; with 2–4 threads the sqrt oversubscribes by one
+  instead, because taking a worker from binary splitting costs more
+  than the sqrt can hide. The parallel rows below predate this change;
+  see the 2026-12-11 entry in `bench/RESULTS.md` for same-box
+  before/after numbers. `--threads 1` remains strictly single-threaded.
 - **Correctness of the full 1M:** diffed against external sources,
   not just our own fixture — identical to Peter Trüb's pi2e
   world-record digits (computed with y-cruncher) for all 1,000,001
@@ -122,12 +131,15 @@ malachite's 406 ms, both *totals* including decimal conversion,
 single-threaded, same machine and binary (a later spot run at
 423 ms gives 13.1×). *Why* is more interesting than the ratio: its
 binary splitting is fine (989 ms), but its sqrt+divide phase is
-4,021 ms (72% of its runtime). That phase is **serial in Scalar's
-code path for every backend** — one thread calling the backend's
-sqrt/divide — so threading is not the differentiator (the 8-thread
-num-bigint row confirms it: binary splitting 989→547 ms, sqrt+divide
-flat at ~4.1 s; sampling `/proc` during the run saw up to 12 threads
-for the parallel phase). A sub-step micro-profile at 1M-digit sizes
+4,021 ms (72% of its runtime). The **sqrt is now overlapped with
+binary splitting** on multi-threaded runs, so the parallel rows in
+the table are pre-overlap history; the **division remains a serial
+tail**. Overlap is not a cure for num-bigint: its sqrt is ~3.1 s
+versus ~0.6 s of binary splitting, so most of the sqrt still sits on
+the critical path (the pre-overlap 8-thread row showed binary
+splitting 989→547 ms while sqrt+divide stayed at ~4.1 s; sampling
+`/proc` during the run saw up to 12 threads for the parallel phase).
+A sub-step micro-profile at 1M-digit sizes
 shows where its phase goes: **sqrt ≈ 3.1 s** (malachite 27 ms, rug
 30 ms), division ≈ 259 ms (38/51 ms), the rest pow10/multiplies
 ≈ 265 ms. The likely cause is the backend arithmetic families —
@@ -185,19 +197,15 @@ src/main.rs      thin binary entry point
 bench/           repeatable benchmark harness (bench.rs) + RESULTS.md log
 fixtures/        reference digits, checksums, independent generator
 wasm/            WebAssembly demo (crate, page, build script)
-docs/            project site (GitHub Pages): page, recording, brand assets
 ```
 
-## Website
+## License
 
-`docs/` is a dependency-free static site (August Moon style, brand
-SVGs in `brand/`, copied into `docs/assets/brand/` for Pages) with
-the recording, headline benchmarks, and the same WebAssembly demo
-embedded as a live widget. Preview locally:
-
-```sh
-python3 -m http.server --directory docs 8000   # then open http://localhost:8000
-```
+Scalar's own source is licensed under either of [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE), at your option. The optional `rug` and
+`malachite` backends link LGPL-3.0 libraries; see
+[Backends and licences](#backends-and-licences) above before
+redistributing a build that includes them.
 
 ## Status against the build spec
 

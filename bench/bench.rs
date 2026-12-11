@@ -120,14 +120,20 @@ fn main() {
                 continue;
             }
             let result = result.unwrap();
+            // With a fixture, every backend is checked against independent
+            // digits. Without one, the first backend becomes the baseline
+            // and the rest are checked against it; the baseline row itself
+            // is not independently verified, so it must not say "yes".
             let verified = match &reference {
                 None => {
                     reference = Some(result.clone());
-                    true // first backend defines the reference; others are checked against it
+                    None
                 }
-                Some(r) => *r == result,
+                Some(r) => Some(*r == result),
             };
-            all_ok &= verified;
+            if verified == Some(false) {
+                all_ok = false;
+            }
             println!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 digits,
@@ -137,7 +143,11 @@ fn main() {
                 median(bs_v).as_millis(),
                 median(sd_v).as_millis(),
                 median(dc_v).as_millis(),
-                if verified { "yes" } else { "NO" },
+                match verified {
+                    Some(true) => "yes",
+                    Some(false) => "NO",
+                    None => "baseline",
+                },
             );
         }
     }

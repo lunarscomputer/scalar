@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Check formatting (wasm crate)
+        run: cargo fmt --manifest-path wasm/Cargo.toml --check
+      - name: Clippy (num-bigint + malachite)
+        run: cargo clippy --all-targets --features malachite -- -D warnings
+      - name: Tests (num-bigint + malachite)
+        run: cargo test --release --features malachite
+
+  wasm:
+    name: wasm build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: cargo check (wasm32)
+        run: cargo check --manifest-path wasm/Cargo.toml --target wasm32-unknown-unknown

@@ -48,6 +48,14 @@
 use crate::backend::BigIntBackend;
 use std::time::{Duration, Instant};
 
+/// A binary-splitting node result `(P, Q, T)`: the partial sum over the
+/// node's range is `T / Q` (up to shared constant factors).
+type Split<B> = (
+    <B as BigIntBackend>::Int,
+    <B as BigIntBackend>::Int,
+    <B as BigIntBackend>::Int,
+);
+
 /// Phase timers are no-ops on `wasm32-unknown-unknown`, where
 /// `Instant::now()` panics (there is no clock). The WASM demo page
 /// measures wall time in JavaScript instead.
@@ -78,12 +86,18 @@ pub const GUARD_DIGITS: usize = 20;
 /// 640320^3 / 24, the per-term `q(k)` multiplier.
 const C: u64 = 10939058860032000;
 
-/// Phase timings for one computation, in the order they happen.
+/// Phase timings for one computation.
+///
+/// On multi-threaded native runs the final sqrt overlaps binary splitting,
+/// so `sqrt_and_divide` is the critical-path tail after binary splitting
+/// (any remaining sqrt wait plus the scaled division). The phases therefore
+/// still sum to the wall time; sqrt work done during binary splitting is
+/// not double-counted.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Timings {
     /// Binary splitting (P, Q, T) evaluation.
     pub binary_splitting: Duration,
-    /// Final sqrt + scaled division.
+    /// Final sqrt (overlapped when possible) + scaled division.
     pub sqrt_and_divide: Duration,
     /// Decimal conversion to the output string.
     pub decimal_conversion: Duration,
@@ -111,7 +125,7 @@ pub fn term_count(digits: usize) -> u64 {
 /// ~370M digits; `t(k)` is the binding constraint at ~8e6 terms,
 /// ~110M digits), so compute with checked `i128` arithmetic and
 /// convert once. Beyond that, fall back to generic backend ops.
-fn leaf<B: BigIntBackend>(k: u64) -> (B::Int, B::Int, B::Int) {
+fn leaf<B: BigIntBackend>(k: u64) -> Split<B> {
     if k == 0 {
         return (B::one(), B::one(), B::from_u64(13591409));
     }
@@ -120,7 +134,10 @@ fn leaf<B: BigIntBackend>(k: u64) -> (B::Int, B::Int, B::Int) {
         let p = (6 * ku - 5)
             .checked_mul(2 * ku - 1)?
             .checked_mul(6 * ku - 1)?;
-        let q = ku.checked_mul(ku)?.checked_mul(ku)?.checked_mul(C as i128)?;
+        let q = ku
+            .checked_mul(ku)?
+            .checked_mul(ku)?
+            .checked_mul(C as i128)?;
         let a = 13591409i128.checked_add(545140134i128.checked_mul(ku)?)?;
         let t = a.checked_mul(p)?;
         let t = if k % 2 == 1 { -t } else { t };
@@ -138,17 +155,17 @@ fn leaf<B: BigIntBackend>(k: u64) -> (B::Int, B::Int, B::Int) {
     let p = B::mul(&B::mul(&p1, &p2), &p3);
     let k3 = B::mul(&B::mul(&k_int.clone(), &k_int.clone()), &k_int);
     let q = B::mul(&k3, &B::from_u64(C));
-    let a = B::add(&B::from_u64(13591409), &B::mul(&B::from_u64(545140134), &k_int));
+    let a = B::add(
+        &B::from_u64(13591409),
+        &B::mul(&B::from_u64(545140134), &k_int),
+    );
     let t0 = B::mul(&a, &p);
     let t = if k % 2 == 1 { B::neg(&t0) } else { t0 };
     (p, q, t)
 }
 
 /// Combine two adjacent ranges `[l, m)` and `[m, r)`.
-fn combine<B: BigIntBackend>(
-    left: (B::Int, B::Int, B::Int),
-    right: (B::Int, B::Int, B::Int),
-) -> (B::Int, B::Int, B::Int) {
+fn combine<B: BigIntBackend>(left: Split<B>, right: Split<B>) -> Split<B> {
     let (p_l, q_l, t_l) = left;
     let (p_r, q_r, t_r) = right;
     let p = B::mul(&p_l, &p_r);
@@ -158,7 +175,7 @@ fn combine<B: BigIntBackend>(
 }
 
 /// Sequential binary splitting over `[l, r)`.
-fn bs<B: BigIntBackend>(l: u64, r: u64) -> (B::Int, B::Int, B::Int) {
+fn bs<B: BigIntBackend>(l: u64, r: u64) -> Split<B> {
     debug_assert!(l < r);
     if r - l == 1 {
         return leaf::<B>(l);
@@ -176,19 +193,20 @@ fn bs<B: BigIntBackend>(l: u64, r: u64) -> (B::Int, B::Int, B::Int) {
 /// independent); a sequential reduction was measured to cap the
 /// parallel speedup because the top reduction levels are large
 /// multiplications done one at a time (see bench/RESULTS.md).
-fn reduce_chunks<B: BigIntBackend>(
-    mut chunks: Vec<(B::Int, B::Int, B::Int)>,
-    threads: usize,
-) -> (B::Int, B::Int, B::Int)
+fn reduce_chunks<B: BigIntBackend>(mut chunks: Vec<Split<B>>, threads: usize) -> Split<B>
 where
     B::Int: Send,
 {
     assert!(!chunks.is_empty());
     while chunks.len() > 1 {
         // No worker threads on wasm32-unknown-unknown.
-        let threads = if cfg!(target_arch = "wasm32") { 1 } else { threads };
+        let threads = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            threads
+        };
         if threads > 1 && chunks.len() >= 4 {
-            let mut pairs: Vec<((B::Int, B::Int, B::Int), (B::Int, B::Int, B::Int))> = Vec::new();
+            let mut pairs: Vec<(Split<B>, Split<B>)> = Vec::new();
             let mut iter = chunks.into_iter();
             let mut leftover = None;
             while let Some(left) = iter.next() {
@@ -197,7 +215,7 @@ where
                     None => leftover = Some(left),
                 }
             }
-            let mut next: Vec<(B::Int, B::Int, B::Int)> = std::thread::scope(|scope| {
+            let mut next: Vec<Split<B>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = pairs
                     .into_iter()
                     .map(|(l, r)| scope.spawn(move || combine::<B>(l, r)))
@@ -229,14 +247,18 @@ where
 /// Evaluate `(P, Q, T)` over `[0, terms)` using up to `threads` worker
 /// threads. The range is cut into chunks (at least two per thread, for
 /// load balance); each chunk is an independent binary-splitting tree.
-fn binary_splitting<B: BigIntBackend>(terms: u64, threads: usize) -> (B::Int, B::Int, B::Int)
+fn binary_splitting<B: BigIntBackend>(terms: u64, threads: usize) -> Split<B>
 where
     B::Int: Send,
 {
     // Small jobs and single-threaded runs take the plain recursive path;
     // thread spawn overhead would dominate otherwise. The wasm32 target
     // has no threads, so it always takes this path too.
-    let threads = if cfg!(target_arch = "wasm32") { 1 } else { threads };
+    let threads = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        threads
+    };
     if threads <= 1 || terms < 1024 {
         return bs::<B>(0, terms);
     }
@@ -249,7 +271,7 @@ where
         bounds.push((start, end));
         start = end;
     }
-    let chunks: Vec<(B::Int, B::Int, B::Int)> = std::thread::scope(|scope| {
+    let chunks: Vec<Split<B>> = std::thread::scope(|scope| {
         let handles: Vec<_> = bounds
             .into_iter()
             .map(|(l, r)| scope.spawn(move || bs::<B>(l, r)))
@@ -260,6 +282,18 @@ where
             .collect()
     });
     reduce_chunks::<B>(chunks, threads)
+}
+
+/// `426880 * floor(sqrt(10005) * 10^total)`, the constant factor in
+/// `pi = 426880 * sqrt(10005) * Q / T`.
+///
+/// It depends only on `total`, not on the series, so multi-threaded
+/// native runs compute it on a worker thread while binary splitting runs.
+fn scaled_factor<B: BigIntBackend>(total: usize) -> B::Int {
+    let scale = B::pow10(total);
+    let scale2 = B::mul(&scale, &scale);
+    let sqrt_scaled = B::sqrt(&B::mul(&B::from_u64(10005), &scale2));
+    B::mul(&B::from_u64(426880), &sqrt_scaled)
 }
 
 /// Compute pi to `digits` digits *after* the decimal point.
@@ -283,26 +317,55 @@ where
         return ("3".to_string(), Timings::default());
     }
     let mut timings = Timings::default();
-
-    let t0 = start_timer();
     let terms = term_count(digits);
-    let (_p, q, t) = binary_splitting::<B>(terms, threads);
-    timings.binary_splitting = timer_elapsed(t0);
-
-    let t1 = start_timer();
     let total = digits + GUARD_DIGITS;
-    let scale = B::pow10(total);
-    let scale2 = B::mul(&scale, &scale);
-    let sqrt_scaled = B::sqrt(&B::mul(&B::from_u64(10005), &scale2));
-    // pi * 10^total = 426880 * sqrt(10005 * 10^(2*total)) * Q / T
-    let numerator = B::mul(&B::from_u64(426880), &B::mul(&sqrt_scaled, &q));
-    let pi_scaled = B::div(&numerator, &t);
-    let pi_digits = B::div(&pi_scaled, &B::pow10(GUARD_DIGITS));
-    timings.sqrt_and_divide = timer_elapsed(t1);
 
-    let t2 = start_timer();
-    let s = B::to_decimal_string(&pi_digits);
-    timings.decimal_conversion = timer_elapsed(t2);
+    // The scaled sqrt is independent of the series, so on native
+    // multi-threaded runs start it alongside binary splitting. `threads == 1`
+    // stays truly single-threaded, and wasm32 has no worker threads.
+    let overlap = threads > 1 && !cfg!(target_arch = "wasm32");
+    // When the sqrt gets its own worker and there are enough threads to
+    // spare, give binary splitting one fewer so the run does not
+    // oversubscribe the requested thread count. With only 2–4 threads,
+    // taking one away from binary splitting costs more than the sqrt can
+    // hide, so let the sqrt oversubscribe by one instead.
+    let bs_threads = if overlap && threads > 4 {
+        threads - 1
+    } else {
+        threads
+    };
+
+    let s = std::thread::scope(|scope| {
+        let factor_handle = if overlap {
+            Some(scope.spawn(|| scaled_factor::<B>(total)))
+        } else {
+            None
+        };
+
+        let t0 = start_timer();
+        let (_p, q, t) = binary_splitting::<B>(terms, bs_threads);
+        timings.binary_splitting = timer_elapsed(t0);
+
+        // Critical path after binary splitting: wait for the sqrt worker
+        // (if it is still running), then do the final multiply/divide.
+        // Sqrt work that already overlapped with binary splitting is not
+        // double-counted, so the phase timings still sum to the wall time.
+        let t1 = start_timer();
+        let factor = match factor_handle {
+            Some(handle) => handle.join().expect("sqrt worker panicked"),
+            None => scaled_factor::<B>(total),
+        };
+        // pi * 10^total = 426880 * sqrt(10005 * 10^(2*total)) * Q / T
+        let numerator = B::mul(&factor, &q);
+        let pi_scaled = B::div(&numerator, &t);
+        let pi_digits = B::div(&pi_scaled, &B::pow10(GUARD_DIGITS));
+        timings.sqrt_and_divide = timer_elapsed(t1);
+
+        let t2 = start_timer();
+        let s = B::to_decimal_string(&pi_digits);
+        timings.decimal_conversion = timer_elapsed(t2);
+        s
+    });
 
     // pi_scaled has exactly digits+1 decimal digits for digits >= 1, but
     // pad defensively so the length contract can never be violated.
@@ -350,7 +413,14 @@ mod tests {
             use crate::backend::num_bigint_backend::NumBigIntBackend as B;
             // k = 0 leaf is special-cased in the series.
             let (p, q, t) = leaf::<B>(0);
-            assert_eq!((B::to_decimal_string(&p), B::to_decimal_string(&q), B::to_decimal_string(&t)), ("1".into(), "1".into(), "13591409".into()));
+            assert_eq!(
+                (
+                    B::to_decimal_string(&p),
+                    B::to_decimal_string(&q),
+                    B::to_decimal_string(&t)
+                ),
+                ("1".into(), "1".into(), "13591409".into())
+            );
             // k = 1, computed by hand from the spec formulas.
             let (p, q, t) = leaf::<B>(1);
             // p = (1)(1)(5) = 5; q = 640320^3/24; t = -(13591409+545140134)*5
@@ -397,7 +467,10 @@ mod tests {
             let sum_t_over_q = sum_t;
             assert_eq!(B::to_decimal_string(&p), B::to_decimal_string(&prod_p));
             assert_eq!(B::to_decimal_string(&q), B::to_decimal_string(&prod_q));
-            assert_eq!(B::to_decimal_string(&t), B::to_decimal_string(&sum_t_over_q));
+            assert_eq!(
+                B::to_decimal_string(&t),
+                B::to_decimal_string(&sum_t_over_q)
+            );
         }
     }
 
@@ -462,9 +535,13 @@ mod tests {
         {
             use crate::backend::num_bigint_backend::NumBigIntBackend as B;
             let seq = compute_pi::<B>(5000);
-            let par = compute_pi_timed::<B>(5000, 4).0;
-            assert_eq!(seq, par);
-            assert_eq!(par, fixture(10000)[..5001].to_string());
+            // 4 threads exercises the sqrt-oversubscribe path; 8 exercises
+            // the path where binary splitting yields a worker to the sqrt.
+            let par4 = compute_pi_timed::<B>(5000, 4).0;
+            let par8 = compute_pi_timed::<B>(5000, 8).0;
+            assert_eq!(seq, par4);
+            assert_eq!(seq, par8);
+            assert_eq!(par4, fixture(10000)[..5001].to_string());
         }
     }
 
