@@ -4,8 +4,10 @@
 //! `3.<digits> time_ms=<elapsed>` on stdout; `--timings` adds a phase
 //! breakdown on stderr and `--json` emits a machine-readable object
 //! (used by `bench/`) instead. The default backend is the fastest
-//! compiled-in one (rug, then malachite, then num-bigint); the default
-//! thread count is the available parallelism.
+//! compiled-in one in measurements (malachite, then rug, then
+//! num-bigint); the default thread count is the physical core count
+//! where detectable (hyperthread siblings share the AVX2 units the
+//! FFT kernels saturate), else the available parallelism.
 
 use crate::chudnovsky::{compute_pi_timed, Timings};
 use std::time::Instant;
@@ -56,9 +58,54 @@ pub fn default_backend() -> Option<&'static str> {
 }
 
 pub fn default_threads() -> usize {
-    std::thread::available_parallelism()
+    let logical = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
+        .unwrap_or(1);
+    #[cfg(target_os = "linux")]
+    if let Some(physical) = physical_cores_linux() {
+        return physical.min(logical).max(1);
+    }
+    logical
+}
+
+/// Physical core count on Linux from sysfs topology: the number of
+/// distinct `(package id, core id)` pairs across online CPUs.
+/// Hyperthread siblings share a core id, so this counts cores, not
+/// logical processors. `None` on any read/parse surprise — callers
+/// fall back to the logical count.
+#[cfg(target_os = "linux")]
+fn physical_cores_linux() -> Option<usize> {
+    use std::collections::HashSet;
+    let mut cores: HashSet<(u32, u32)> = HashSet::new();
+    for entry in std::fs::read_dir("/sys/devices/system/cpu").ok()? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(idx) = name.strip_prefix("cpu") else {
+            continue;
+        };
+        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let topo = entry.path().join("topology");
+        let read_id = |file: &str| -> Option<u32> {
+            std::fs::read_to_string(topo.join(file))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        };
+        // `package_id` is empty on some kernels/configurations; there
+        // is then effectively one package, which is the `unwrap_or`.
+        if let Some(core) = read_id("core_id") {
+            cores.insert((read_id("package_id").unwrap_or(0), core));
+        }
+    }
+    if cores.is_empty() {
+        None
+    } else {
+        Some(cores.len())
+    }
 }
 
 /// Historical helper: formatted one-line result at `digits` decimals
@@ -191,6 +238,18 @@ pub fn main_from_args() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_threads_is_sane() {
+        let logical = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        let d = default_threads();
+        assert!(
+            d >= 1 && d <= logical,
+            "default_threads={d} logical={logical}"
+        );
+    }
 
     #[test]
     fn run_formats_point_after_first_digit() {

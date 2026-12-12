@@ -14,7 +14,8 @@
 
 use super::BigIntBackend;
 use num_bigint::{BigInt as NBig, BigUint, Sign};
-use num_traits::{One, Pow, Zero};
+use num_integer::Integer;
+use num_traits::{One, Pow, Signed, Zero};
 
 pub struct NumBigIntBackend;
 
@@ -51,6 +52,15 @@ impl BigIntBackend for NumBigIntBackend {
     fn neg(a: &Self::Int) -> Self::Int {
         -a
     }
+    fn mul_assign(a: &mut Self::Int, b: &Self::Int) {
+        *a *= b;
+    }
+    fn add_assign(a: &mut Self::Int, b: &Self::Int) {
+        *a += b;
+    }
+    fn mul_u64_inplace(a: &mut Self::Int, m: u64) {
+        *a *= m;
+    }
     fn is_zero(a: &Self::Int) -> bool {
         a.is_zero()
     }
@@ -59,6 +69,17 @@ impl BigIntBackend for NumBigIntBackend {
     }
     fn div(a: &Self::Int, b: &Self::Int) -> Self::Int {
         a / b
+    }
+    fn divmod(a: &Self::Int, b: &Self::Int) -> (Self::Int, Self::Int) {
+        // num-integer's `div_rem` is floored; normalise to truncating
+        // (see the malachite adapter for the adjustment logic).
+        let (mut q, mut r) = a.div_rem(b);
+        if !r.is_zero() && r.is_negative() != a.is_negative() && a.is_negative() != b.is_negative()
+        {
+            q += NBig::one();
+            r -= b;
+        }
+        (q, r)
     }
     fn pow10(n: usize) -> Self::Int {
         // Exponentiation by squaring in the backend, *not* a loop of
@@ -93,8 +114,8 @@ fn magnitude_to_decimal(n: &BigUint) -> String {
     }
     let half = est_digits / 2;
     let divisor = BigUint::from(10u32).pow(half as u32);
-    let quotient = n / &divisor;
-    let remainder = n % &divisor;
+    // One divmod pass, not separate `/` and `%` divisions.
+    let (quotient, remainder) = n.div_rem(&divisor);
     let mut out = magnitude_to_decimal(&quotient);
     let right = magnitude_to_decimal(&remainder);
     // The right half represents exactly `half` decimal digits.

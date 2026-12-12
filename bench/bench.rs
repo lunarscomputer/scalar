@@ -46,7 +46,11 @@ fn main() {
         .map(|s| s.to_string())
         .collect();
     let mut threads: usize = 1;
-    let mut repeat: usize = 1;
+    // Median of 5 by default: single runs on frequency-scaling CPUs
+    // vary by ±30% (see bench/RESULTS.md), which swamps the few-percent
+    // effects most optimizations target. Pass --repeat 1 for a quick
+    // smoke number.
+    let mut repeat: usize = 5;
 
     let mut i = 1usize;
     while i < args.len() {

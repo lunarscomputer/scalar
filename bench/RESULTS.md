@@ -242,3 +242,72 @@ the OEIS prefix all agree. SHA-256 of the full digit string
   phase and contention can make the tail slower. The fast backends,
   where the sqrt is a small fraction of binary splitting, gain the
   most.
+
+## 2026-12-12 — rayon tree + parallel combine/decimal, trait in-place ops, defaults
+
+Five changes, each verified digit-for-digit (fixtures at 100k/1M via
+the bench harness; 10M output SHA-256 identical before/after). Same
+machine (`fedora`, i3-10100); this box's frequency scaling drifted
+noticeably across the session (the same binary varied ±30% run to
+run), so before/after claims below use interleaved runs where it
+matters and ranges, not single samples. `cargo test --release` and
+`--features malachite` / `--features rug,malachite` (incl. the ignored
+100k gate) all pass; the Wasm demo was rebuilt with SIMD flags and
+Node-verified at 1k/100k digits.
+
+1. **Work-stealing binary splitting (rayon), replacing static chunks +
+   level-synchronous reduction.** The old schedule idled workers at
+   every reduction barrier and ran the root combine — four
+   half-size FFT multiplies, ~30–35 ms at 1M digits — on one thread.
+   `bs_par` recurses over the tree under `rayon::join` (grain
+   256–4096 terms), and `combine_par` fans the four independent
+   multiplications out over the pool for ranges ≥2048 terms. CPU
+   accounting at 10M/8t improved from ~9.4 CPU-s to ~10.8 CPU-s per
+   3.4 s wall (better occupancy, not just less work). One persistent
+   pool per `compute_pi_timed` call is shared by binary splitting and
+   decimal conversion; the sqrt-overlap policy (dims threads-1 above
+   4 threads, oversubscribe below) is unchanged.
+2. **Parallel divide-and-conquer decimal conversion** (new trait
+   `divmod`, one pass; powers of ten cached/shared across nodes;
+   native below 8192 digits). Dense-integer prototype first:
+   sequential D&C is *slower* than malachite native (1719 vs 1017 ms
+   at 10M digits) — parallelism is what pays (714 ms). In situ:
+   malachite decimal 1042→631 ms at 10M/8t interleaved (-39%),
+   66–71→41–47 ms at 1M/8t; rug 81→40 ms at 1M/8t; num-bigint
+   550→~303 ms single-threaded (single-divmod fix in its existing
+   D&C) and ~175 ms at 8 threads.
+3. **Defaults fixed:** CLI default backend is now malachite (fastest
+   in every table above; rug-first was stale), and the default thread
+   count is physical cores via Linux sysfs topology (4 here, not 8
+   logical; measured 4t≈8t). Bench harness `--repeat` now defaults
+   to 5 (single runs were swamped by frequency-scaling variance).
+4. **Trait in-place + small-operand ops** (`mul_assign`, `add_assign`,
+   `mul_u64_inplace`, native overrides per backend) with leaf-block
+   accumulation (≤32 terms folded with single-limb multiplications)
+   and bit-weighted `split_mid` (halve cumulative leaf bits, not term
+   count). Single-threaded effect is within noise at 1M/10M
+   (±3% interleaved A/B — recorded honestly: no measurable gain with
+   malachite here, though the in-place ops should help GMP allocation
+   reuse; kept for that and for fewer allocations, with the generic
+   fallback intact above the `i128` leaf limit).
+5. **Smaller items:** `scaled_factor` uses in-place small multiplies;
+   Wasm build gains `-C target-feature=+simd128,+bulk-memory` (100k
+   digits in Node: 561 ms vs the 625 ms recorded at M4 — modest,
+   single sample). The sqrt+divide tail itself is unchanged: backend
+   Newton/reciprocal costs ≈ one FFT multiply, so no safe headroom
+   short of a parallel/truncated division research project.
+
+Interleaved before/after (medians/ranges across the session's runs):
+
+| case | before | after |
+|---|---:|---:|
+| 1M malachite, 1 thread | ~385–407 ms | ~385–390 ms (unchanged, as expected) |
+| 1M malachite, 8 threads | 213–222 ms; bs 104–115, decimal 66–71 | 164–185 ms (best session medians); bs 84–99, decimal 41–47 |
+| 10M malachite, 8 threads | 3,385–3,464 ms; bs ~1,850, decimal ~1,040 | 2,712 ms (best) to 3,741 ms (throttled period, old binary 4,247 interleaved); decimal −33…−39% interleaved |
+| 1M rug, 8 threads | 331–349 ms (earlier log) | 210–236 ms; decimal 40 ms |
+| 1M num-bigint, 8 threads | 4,909–5,326 ms (sqrt-overlap log); decimal ~545 | ~4.0–4.7 s; decimal ~156–175 ms |
+
+The phase that did *not* move is sqrt+divide (its serial
+multiply/divide tail, ~40 ms at 1M and ~500–650 ms at 10M): it is now
+roughly a third of the 8-thread total at 1M, behind decimal
+conversion, and the next frontier if it is ever attacked.

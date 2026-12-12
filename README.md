@@ -55,8 +55,9 @@ scalar <digits> [--backend rug|malachite|num-bigint] [--threads N] [--timings] [
 output is one line, `3.<digits> time_ms=<ms>`; `--timings` adds the
 per-phase breakdown on stderr (binary splitting / sqrt+divide /
 decimal conversion), `--json` emits a machine-readable object for the
-bench harness. Defaults: fastest compiled-in backend, thread count =
-available parallelism.
+bench harness. Defaults: fastest compiled-in backend (malachite first —
+see the measurements below), thread count = physical cores where
+detectable (else available parallelism).
 
 ## Backends and licences
 
@@ -68,7 +69,7 @@ in `src/backend/mod.rs`; each adapter is a directory-mate
 |---|---|---|---|
 | num-bigint | MIT or Apache-2.0 | Yes | Baseline. No FFT multiplication — correct everywhere, slow at 1M digits. Its native decimal conversion is quadratic, so the adapter adds a divide-and-conquer conversion. |
 | malachite (`malachite-bigint`) | LGPL-3.0 | Yes | Fastest in our measurements and pure Rust; the WebAssembly backend. |
-| rug (GMP) | LGPL-3.0 | No (C build) | Fastest native option (GMP FFT multiply + subquadratic conversion). |
+| rug (GMP) | LGPL-3.0 | No (C build) | Native GMP FFT multiply + subquadratic conversion; measured slower than malachite here (see Performance). |
 
 **Licence caution (LGPL):** shipping a *static* binary or a WASM build
 that links malachite/rug brings LGPL obligations (relinking/source

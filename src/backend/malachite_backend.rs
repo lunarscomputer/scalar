@@ -6,14 +6,15 @@
 //! Pure Rust makes this the candidate backend for the WebAssembly
 //! build, where rug/GMP is not an option.
 //!
-//! Decimal conversion initially uses the backend's native conversion;
-//! `bench/RESULTS.md` records whether it is a bottleneck at 1M digits
-//! (if it is, this adapter gets the same divide-and-conquer treatment
-//! as the num-bigint adapter — see the spec).
+//! Decimal conversion uses the backend's native conversion for
+//! single-threaded/small inputs; the multi-threaded divide-and-conquer
+//! converter in `chudnovsky` (built on this adapter's `divmod`) handles
+//! the large parallel case, where native conversion was the serial tail.
 
 use super::BigIntBackend;
 use malachite_bigint::BigInt;
-use num_traits::{One, Pow, Zero};
+use num_integer::Integer;
+use num_traits::{One, Pow, Signed, Zero};
 
 pub struct MalachiteBackend;
 
@@ -50,6 +51,15 @@ impl BigIntBackend for MalachiteBackend {
     fn neg(a: &Self::Int) -> Self::Int {
         -a
     }
+    fn mul_assign(a: &mut Self::Int, b: &Self::Int) {
+        *a *= b;
+    }
+    fn add_assign(a: &mut Self::Int, b: &Self::Int) {
+        *a += b;
+    }
+    fn mul_u64_inplace(a: &mut Self::Int, m: u64) {
+        *a *= m;
+    }
     fn is_zero(a: &Self::Int) -> bool {
         a.is_zero()
     }
@@ -60,6 +70,19 @@ impl BigIntBackend for MalachiteBackend {
         // malachite-bigint's `/` mirrors num-bigint (truncating);
         // the backend contract test pins this down for negatives.
         a / b
+    }
+    fn divmod(a: &Self::Int, b: &Self::Int) -> (Self::Int, Self::Int) {
+        // `Integer::div_rem` (num-integer contract) is floored on
+        // paper; normalise to the truncating pair this trait promises.
+        // When the floored remainder already carries `a`'s sign (or is
+        // zero) the pair is already truncating and nothing changes.
+        let (mut q, mut r) = a.div_rem(b);
+        if !r.is_zero() && r.is_negative() != a.is_negative() && a.is_negative() != b.is_negative()
+        {
+            q += BigInt::one();
+            r -= b;
+        }
+        (q, r)
     }
     fn pow10(n: usize) -> Self::Int {
         BigInt::from(10u32).pow(n as u32)

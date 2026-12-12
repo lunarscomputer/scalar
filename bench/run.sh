@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the benchmark harness and append a dated entry to bench/RESULTS.md.
-# Usage: ./bench/run.sh [--digits 1000,10000,100000,1000000] [--threads 1] [--repeat 1]
+# Usage: ./bench/run.sh [--digits 1000,10000,100000,1000000] [--threads 1] [--repeat 5]
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
